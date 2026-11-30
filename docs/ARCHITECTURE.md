@@ -193,7 +193,7 @@ erDiagram
 
 Toutes les tables ont `id` (UUID), `created_at`, `updated_at` (UTC aware).
 
-> **État d'implémentation (phase 6, lot 6a).** Les tables `PrivateKey`, `Authority`, `Profile`, `Certificate`,
+> **État d'implémentation (phase 6).** Les tables `PrivateKey`, `Authority`, `Profile`, `Certificate`,
 > `CertificateRequest`, `FederationInvitation`, `Crl`, `EnrollmentCredential`, `ScepTransaction`, `ScepNonce`,
 > `AcmeNonce`, `AcmeAccount`, `AcmeOrder`, `AcmeAuthorization`, `AcmeChallenge`, `AuditLog`, `Setting` et
 > `SettingsRevision` existent (`src/h42pki/models/`). Les champs marqués *(plus tard)* ne sont pas encore
@@ -306,12 +306,15 @@ delta.
 (OneToOne, `RESTRICT`). Les contraintes et le nom de la fille sont recopiés dans `CertificateRequest.metadata`.
 
 **`EnrollmentCredential`** — secrets d'enrôlement des protocoles (ADR-0018). Implémenté (phase 4) : `kind`
-(`est_basic`, `scep_challenge` depuis la phase 5 ; `acme_eab` à venir), `identifier` (nom d'utilisateur EST,
-unique par `kind`, `[A-Za-z0-9._-]{1,64}` ; ID de 8 caractères d'un challenge SCEP), `secret_hash` (EST : scrypt
-N 2^15 r 8 p 3, sel par compte, format `scrypt$N$r$p$sel$hachage` ; SCEP : `sha256$…` d'un secret généré de
-~165 bits, ADR-0019), `status` (`active|disabled`), `expires_at`, `description`, `created_by`, `last_used_at`,
-`max_uses` (SCEP : 1 par défaut, `null` = réutilisable) et `use_count`. **Pas de restriction de profil** : tout
-profil non désactivé. *(plus tard)* : pour `acme_eab`, clé HMAC chiffrée car elle doit être relue.
+(`est_basic`, `scep_challenge` depuis la phase 5, `acme_eab` depuis le lot 6b), `identifier` (nom d'utilisateur
+EST, unique par `kind`, `[A-Za-z0-9._-]{1,64}` ; ID de 8 caractères d'un challenge SCEP ; `kid` EAB de 22
+caractères base64url), `secret_hash` (EST : scrypt N 2^15 r 8 p 3, sel par compte, format
+`scrypt$N$r$p$sel$hachage` ; SCEP et EAB : `sha256$…` d'un secret généré, ADR-0019 / ADR-0020), `sealed_secret`
+(EAB seulement : clé HMAC de 256 bits **scellée par le keystore**, relue pour vérifier un MAC), `status`
+(`active|disabled`), `expires_at`, `description`, `created_by`, `last_used_at`, `max_uses` (SCEP et EAB : 1 par
+défaut, `null` = réutilisable) et `use_count`. **Pas de restriction de profil** : tout profil non désactivé.
+`AcmeAccount.eab_credential` (FK, `SET_NULL`) garde la clé EAB d'un compte ; `AcmeOrder.replaces` (FK →
+`Certificate`, `SET_NULL`) le certificat qu'une commande remplace (ARI).
 
 **`AuditLog`** — `timestamp`, `actor`, `action`, `object_type`, `object_id`, `details` (JSON, sans secret) ;
 `source_ip` *(plus tard)*. Actions enregistrées : `private_key.generate`, `private_key.delete`, `authority.init`,
@@ -323,7 +326,8 @@ profil non désactivé. *(plus tard)* : pour `acme_eab`, clé HMAC chiffrée car
 `authority.revoked_by_parent`, depuis la phase 4 `est.account.create|disable|enable|password|delete`, `est.enroll`,
 `est.reenroll`, `est.serverkeygen`, `est.serverkeygen.deliver`, depuis la phase 5
 `scep.challenge.create|disable|enable|delete|use`, `scep.enroll`, `scep.renew`, depuis la phase 6
-`acme.account.create|update|deactivate`, `acme.order.create`, `acme.challenge.respond|validate`,
+`acme.account.create|update|deactivate|key_change`, `acme.eab.create|disable|enable|delete|use`,
+`acme.order.create` (avec `replaces`), `acme.challenge.respond|validate`,
 `acme.order.finalize` (avec `insecure_skip_validation`, aussi dans `certificate.issue` en mode lab), dans la même
 transaction que l'opération. Acteur : `anonymous` pour l'API jusqu'à
 l'authentification (ADR-0008), `cli` pour la ligne de commande, `system` pour la synchronisation des profils et les
@@ -503,7 +507,7 @@ chaque requête ; un middleware ASGI (`api/listener.py`) laisse passer en HTTP `
 | `/ocsp` (POST), `/ocsp/{b64}` (GET) | oui | oui | aucune | `application/ocsp-request` / `-response`, signé par l'AC, cache — **implémenté (phase 3)**, `docs/protocols/ocsp.md` |
 | `/scep[/{profil}]` (`pkiclient.exe` accepté) | oui | oui | challenge SCEP dans le CSR, ou certificat signataire émis par l'AC (renouvellement, `GetCert`, `GetCRL`) | CMS (`application/x-pki-message`, `application/x-x509-ca-ra-cert`), erreurs HTTP en texte brut ; **désactivé par défaut** (`scep.enabled`, 404) — **implémenté (phase 5)**, `docs/protocols/scep.md` |
 | `/.well-known/est/[{profil}/]...` | **non** | oui | certificat client (mTLS facultatif, revérifié) ou Basic ; aucune pour `cacerts`, `csrattrs` | PKCS#10 / PKCS#7 base64, erreurs en texte brut ; **désactivé par défaut** (`est.enabled`, 404) — **implémenté (phase 4)**, `docs/protocols/est.md` |
-| `/acme/[{profil}/]...` | **non** | oui | JWS (RFC 8555) : compte ouvert à tous en 6a, défis http-01 / dns-01 | `application/jose+json`, problèmes ACME, chaîne `application/pem-certificate-chain` ; **désactivé par défaut** (`acme.enabled`, 404) — **implémenté (phase 6, lot 6a)**, `docs/protocols/acme.md` |
+| `/acme/[{profil}/]...` | **non** | oui | JWS (RFC 8555) : compte ouvert à tous ou avec EAB (`acme.require_eab`), défis http-01 / dns-01 ; `keyChange` ; `renewal-info/{certID}` sans JWS (ARI, RFC 9773) | `application/jose+json`, problèmes ACME, chaîne `application/pem-certificate-chain` ; **désactivé par défaut** (`acme.enabled`, 404) — **implémenté (phase 6)**, `docs/protocols/acme.md` |
 | `/api/v1/federation/...` | **non** | oui | `enroll` : jeton d'invitation ; le reste : aucune avant la release | JSON — **implémenté (phase 2)**, `docs/protocols/federation.md` §3 |
 | `/api/v1/...`, `/docs`, `/openapi.json` | **non** | oui | aucune avant la release (ADR-0008), puis jeton d'API (Bearer) | JSON |
 | `/metrics` | à définir | à définir | réseau privé | Prometheus — phase 7 |
@@ -540,7 +544,11 @@ routage (404 route inconnue, 405 méthode non permise, avec l'en-tête `Allow`) 
 | POST | `/api/v1/scep/challenges/{id}/disable` · `/enable` | challenge |
 | DELETE | `/api/v1/scep/challenges/{id}` | 204 |
 | GET | `/api/v1/acme/accounts` · `/api/v1/acme/accounts/{id}` | comptes ACME `{id, status, contact, jwk_thumbprint, key_type, orders, tos_agreed_at, created_at, updated_at}` |
-| POST | `/api/v1/acme/accounts/{id}/deactivate` | compte désactivé (définitif) |
+| POST | `/api/v1/acme/accounts/{id}/deactivate` | compte désactivé (définitif) ; les comptes indiquent `eab_kid` |
+| POST | `/api/v1/acme/eab` `{max_uses?, expires_in_hours?, description?}` | 201 `{kid, hmac_key, details}` (clé base64url montrée une fois ; `max_uses` absent = 1, `null` = réutilisable) |
+| GET | `/api/v1/acme/eab` · `/api/v1/acme/eab/{kid}` | clés EAB, jamais la clé HMAC |
+| POST | `/api/v1/acme/eab/{kid}/disable` · `/enable` | clé EAB |
+| DELETE | `/api/v1/acme/eab/{kid}` | 204 (les comptes ouverts avec elle continuent) |
 | GET | `/api/v1/crl` | métadonnées de la CRL de l'AC locale `{authority, crl_number, this_update, next_update, entries, url}` ; 404 sans CRL |
 | GET | `/api/v1/certificates/{id}/chain.pem` | certificat puis émetteurs jusqu'à la racine incluse (`application/x-pem-file`) |
 | GET | `/api/v1/certificates/{id}.pem` | `application/x-pem-file` |
@@ -549,7 +557,7 @@ routage (404 route inconnue, 405 méthode non permise, avec l'en-tête `Allow`) 
 **Supprimés au lot 5a** (ADR-0010) : `POST /api/v1/certificates` et `POST /api/v1/certificates/{id}/self-sign`
 (404/405). Une AC racine se crée par `h42pki authority init`.
 
-**À venir** : jetons d'API (avant la release, ADR-0008) ; ACME lot 6b (`keyChange`, EAB, ARI).
+**À venir** : jetons d'API (avant la release, ADR-0008).
 
 **TLS et mTLS (ADR-0012, validé par l'expérience `docs/spikes/2026-11-tls-launcher.md`).**
 - Le listener HTTPS termine TLS lui-même (TLS 1.2 minimum) avec le certificat `service_tls` de l'AC (ADR-0013).
@@ -634,7 +642,7 @@ ce qui le concerne. Chaque réglage déclare son niveau d'application :
 | `acme.insecure_skip_validation` / `acme.manual_approval` | `false` (mode lab, **refusé en production**) / `false` (toute commande attend une décision) | hot | 6 |
 | `acme.retry_after_seconds` / `acme.nonce_lifetime_minutes` / `acme.authorization_lifetime_hours` / `acme.order_lifetime_hours` | 60 / 60 / 168 / 168 | hot | 6 |
 | `acme.dns_resolvers` | `[]` (résolveurs du système ; `IP[:port]`) | hot | 6 |
-| `acme.require_eab` | — | — | 6b |
+| `acme.require_eab` / `acme.ari_retry_after_hours` | `false` (un nouveau compte exige une EAB ; les comptes existants continuent) / 6 | hot | 6b |
 
 Les ancres des certificats clients EST sont celles de `server.client_trust_anchors` (plus les AC locales) : il n'y a
 pas de réglage `est.client_trust_anchors`.
@@ -712,7 +720,7 @@ Règle : une AC n'émet pas de certificat dont `not_after` dépasse le sien (la 
 | Fédération | invitation à usage unique créée sur la mère, sans secret long terme ; la fille vérifie la mère par la chaîne de la hiérarchie et par l'empreinte épinglée ; pas de mTLS entre conteneurs en v1 (ADR-0003) |
 | EST | **désactivé par défaut** (`est.enabled`) ; certificat client lu dans la connexion TLS (mTLS facultatif, ADR-0012) ou via un proxy de confiance (`Client-Cert`), revérifié par l'application (B45) ; sinon HTTP Basic sur un compte `EnrollmentCredential` (scrypt, sans restriction de profil) ; réenrôlement par certificat seulement (ADR-0018) |
 | SCEP | **désactivé par défaut** (`scep.enabled`) ; challenge généré par le serveur (`<ID>-<SECRET>`, SHA-256, à usage limité ou réutilisable, expiration facultative, tout profil) dans le `challengePassword` du CSR ; renouvellement (`RenewalReq`, ou `PKCSReq` sans challenge) signé par un certificat valide de l'AC, même sujet (ADR-0019) |
-| ACME | **désactivé par défaut** (`acme.enabled`) ; JWS de compte (RS256, ES256, ES384, EdDSA), nonces à usage unique ; comptes ouverts à tous en 6a, EAB au lot 6b ; émission sur preuve http-01 ou dns-01, **sans restriction de domaines** (risque accepté, ADR-0020) ; mode lab sans validation refusé en production |
+| ACME | **désactivé par défaut** (`acme.enabled`) ; JWS de compte (RS256, ES256, ES384, EdDSA), nonces à usage unique ; comptes ouverts à tous, ou EAB obligatoire pour un nouveau compte (`acme.require_eab`, clés HMAC générées, scellées, à usage limité ou réutilisables) ; `keyChange` ; émission sur preuve http-01 ou dns-01, **sans restriction de domaines** (risque accepté, ADR-0020) ; mode lab sans validation refusé en production |
 
 ## 9. Déploiement
 

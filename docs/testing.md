@@ -152,6 +152,7 @@ Outils de l'hôte (`openssl`, `curl`, `bash`) et moteur de conteneurs (Podman pa
 | EST : `cacerts`, `simpleenroll`, approbation manuelle, `simplereenroll` (mTLS), `serverkeygen`, `csrattrs` | `curl` + `openssl`, `estclient` (`ESTCLIENT=…`) | ✅ phase 4 |
 | SCEP : `getcaps`, `getca`, `enroll` (challenge à usage unique puis refusé, réutilisable), `PENDING` → `SUCCESS` par interrogation, renouvellement, `getcert`, `getcrl` | `sscep` 0.10.0 | ✅ phase 5 |
 | ACME : http-01 (lego, certbot), dns-01 avec joker, adresse IP, approbation manuelle, `revokeCert` puis OCSP | lego 5.8.1, certbot 5.10.0, pebble-challtestsrv 2.8.0, `openssl ocsp` | ✅ phase 6 (6a) |
+| ACME lot 6b : ARI (renouvellement d'un certificat révoqué, `replaces`), `keyChange`, EAB avec `acme.require_eab` | lego 5.8.1 (`run`, `accounts keyrollover`, `--eab`), certbot 5.10.0 (`--eab-kid`) | ✅ phase 6 (6b) |
 
 ## 6. Couverture et qualité
 

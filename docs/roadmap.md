@@ -211,7 +211,7 @@ Décisions : ADR-0019. Réalisée en deux étapes.
 **Hors périmètre** : `GetNextCACert` (phase 7, avec le rollover d'AC), restriction des profils par challenge, second
 client SCEP en interop (micromdm/scep non construit). **Reporté** : limitation des essais de challenge (B58).
 
-## Phase 6 — ACME
+## Phase 6 — ACME — ✅ terminée (2026-11-30)
 
 Décisions : ADR-0020.
 
@@ -239,11 +239,28 @@ Décisions : ADR-0020.
 **Hors périmètre** : restriction de domaines (risque accepté, ADR-0020), limitation de débit (B60), profils ACME
 (brouillon IETF), réutilisation d'autorisations.
 
-### Lot 6b — à venir
+### Lot 6b — ✅ terminé (2026-11-30)
 
-- `keyChange` (RFC 8555 §7.3.5), EAB (`acme.require_eab`, clé HMAC générée par la CLI), ARI (RFC 9773).
+- ✅ **`keyChange`** (RFC 8555 §7.3.5) : JWS interne signé par la nouvelle clé, `409` + `Location` si la clé est celle
+  d'un autre compte.
+- ✅ **EAB** (RFC 8555 §7.3.4) : clés générées (`h42pki acme eab …`, `/api/v1/acme/eab`), HMAC 256 bits scellée,
+  montrée une fois, à usage limité ou réutilisables, expiration, désactivation ; `acme.require_eab` (comptes
+  existants maintenus) ; aucune restriction de profil.
+- ✅ **ARI** (RFC 9773) : `renewalInfo`, fenêtre des 2/3 aux 5/6 de la vie, immédiate si révoqué ;
+  `acme.ari_retry_after_hours` ; `replaces` dans `newOrder` (`alreadyReplaced`).
+- ✅ `deploy/acme-test.sh` : ARI et `replaces` (lego), `lego accounts keyrollover`, EAB avec lego et certbot.
 - **Pas de tls-alpn-01.**
-- Validité de `tls_server` : **47 jours au maximum à partir du 15 mars 2029** (SC-081v3).
+
+> État au 2026-11-30 : vérifié par les tests (1489, plus 10 d'interop) et sur Debian 13 / Podman 5.4.2 rootless :
+> `deploy/bootstrap.sh --fresh` puis `deploy/acme-test.sh` (lego 5.8.1, certbot 5.10.0) ; aucune clé HMAC, aucune clé
+> privée ni aucun jeton dans les journaux ni dans l'audit.
+
+**Hors périmètre** : restriction des profils par clé EAB ou par compte, limitation de débit (B56, B58, B60), passage
+automatique à 47 jours en 2029.
+
+> **Rappel daté — 15 mars 2029** : `tls_server` à **47 jours au maximum** (CA/Browser Forum SC-081v3). **À faire à
+> la main** dans une version ultérieure (`core/profiles.py`, `max_validity_days = 47`, puis tests et documentation) :
+> rien n'est automatisé.
 
 ## Phase 7 — Durcissement
 

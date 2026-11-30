@@ -1,8 +1,8 @@
 # ACME — Automatic Certificate Management Environment
 
-Références : RFC 8555 (ACME), RFC 8738 (identifiants IP), RFC 7638 (empreinte JWK), RFC 7515 (JWS), RFC 8037
-(EdDSA) ; au lot 6b RFC 9773 (ARI). Cible : certbot, lego, acme.sh, Traefik, Caddy, cert-manager.
-Décisions : ADR-0020 (et ADR-0018 pour « désactivé par défaut »). Lot 6a en place depuis la phase 6.
+Références : RFC 8555 (ACME), RFC 8738 (identifiants IP), RFC 9773 (ARI), RFC 7638 (empreinte JWK), RFC 7515
+(JWS), RFC 8037 (EdDSA). Cible : certbot, lego, acme.sh, Traefik, Caddy, cert-manager.
+Décisions : ADR-0020 (et ADR-0018 pour « désactivé par défaut »). En place depuis la phase 6 (lots 6a et 6b).
 
 ## 1. Activation, ressources et URL
 
@@ -27,9 +27,10 @@ HTTPS seulement. Un répertoire par profil ; `/acme/directory` = `acme.default_p
 | finalize | POST `{csr}` | `/acme/order/{id}/finalize` |
 | certificate | POST-as-GET | `/acme/cert/{id}` → `application/pem-certificate-chain` |
 | revokeCert | POST (`kid` ou `jwk` du certificat) | `/acme/revoke-cert` |
-| keyChange, renewalInfo | — | lot 6b |
+| keyChange | POST (`kid` de l'ancienne clé, JWS interne de la nouvelle) | `/acme/key-change` |
+| renewalInfo (ARI) | GET, sans JWS | `/acme/renewal-info/{certID}` |
 
-`directory.meta` : `externalAccountRequired: false`, `profile` (profil du répertoire), `termsOfService` si
+`directory.meta` : `externalAccountRequired` (= `acme.require_eab`), `profile` (profil du répertoire), `termsOfService` si
 `acme.terms_of_service_url`. Toutes les URL absolues viennent de `acme.base_url`, jamais de l'en-tête `Host`.
 Profil inconnu, interne ou désactivé → `404`.
 
@@ -111,29 +112,73 @@ Pas de tls-alpn-01. Un joker `*.x` → autorisation sur `x` avec `wildcard: true
 
 - `AcmeAccount` : `jwk` (JSON public, membres RFC 7638), `jwk_thumbprint` (unique), `status`
   (`valid|deactivated|revoked`), `contact` (`mailto:` seulement, 10 au plus), `tos_agreed_at`.
-- Ouverts à tous en 6a. `onlyReturnExisting` ; compte existant → `200` + `Location`.
-- Administration : `GET /api/v1/acme/accounts[/{id}]`, `POST /api/v1/acme/accounts/{id}/deactivate` ;
-  `h42pki acme account list|show|deactivate`. Audit `acme.account.create|update|deactivate`, `acme.order.create`,
-  `acme.challenge.respond|validate`, `acme.order.finalize` (jamais de jeton ni de nonce).
-- Lot 6b : `keyChange` (JWS imbriqué), EAB (`acme.require_eab`, clé HMAC générée par la CLI).
+- Ouverts à tous sauf si `acme.require_eab`. `onlyReturnExisting` ; compte existant → `200` + `Location` (même
+  quand `acme.require_eab` est vrai : les comptes existants continuent).
+- Administration : `GET /api/v1/acme/accounts[/{id}]` (avec `eab_kid`), `POST /api/v1/acme/accounts/{id}/deactivate` ;
+  `h42pki acme account list|show|deactivate`. Audit `acme.account.create|update|deactivate|key_change`,
+  `acme.order.create`, `acme.challenge.respond|validate`, `acme.order.finalize`, `acme.eab.*` (jamais de jeton, de
+  nonce ni de clé HMAC).
+
+### `keyChange` (RFC 8555 §7.3.5)
+
+JWS externe : `kid` du compte (ancienne clé), nonce, `url` = `/acme/key-change`. Payload = JWS interne *flattened*
+signé par la **nouvelle** clé : `jwk`, même `url`, **pas de `nonce`** ; payload `{"account": <kid>, "oldKey":
+<jwk actuelle>}`. Refus : `account` ≠ `kid`, `oldKey` ≠ clé actuelle (`unauthorized`) ; `url` interne différente,
+`nonce` interne, même clé (`malformed`) ; clé d'un autre compte → `409` + `Location` de ce compte. Succès : `200`,
+document du compte, `Location`. L'ancienne clé ne signe plus rien.
+
+### External Account Binding (RFC 8555 §7.3.4)
+
+```bash
+h42pki acme eab create [--reusable | --max-uses N] [--expires-in-hours H] [--description …]   # kid + clé, une fois
+h42pki acme eab list | show KID | disable KID | enable KID | delete KID
+h42pki config set acme.require_eab true            # nouveau compte sans EAB → externalAccountRequired
+lego run --server https://pki.example:8443/acme/directory --eab --eab.kid KID --eab.hmac KEY …
+certbot certonly --server https://pki.example:8443/acme/directory --eab-kid KID --eab-hmac-key KEY …
+```
+
+API : `POST /api/v1/acme/eab` `{max_uses?, expires_in_hours?, description?}` → `201 {kid, hmac_key, details}` (clé
+base64url, montrée une fois ; `max_uses` absent = 1, `null` = réutilisable) ; `GET`, `GET /{kid}`,
+`POST /{kid}/disable|enable`, `DELETE /{kid}`.
+
+`newAccount.externalAccountBinding` : JWS *flattened* `HS256` / `HS384` / `HS512`, `kid` = identifiant EAB, `url` =
+URL de `newAccount`, sans `nonce` ni `jwk`, payload = **exactement** la `jwk` du JWS externe (sinon `malformed`). MAC
+vérifié en temps constant avec la clé scellée ; clé inconnue, désactivée, expirée, épuisée ou MAC faux → le **même**
+`unauthorized`. Une utilisation consommée à la création du compte ; lien `AcmeAccount.eab_credential`. Aucune
+restriction de profil. Une EAB fournie quand `acme.require_eab` est faux est vérifiée et liée quand même.
+
+## 6b. Renouvellement (ARI, RFC 9773)
+
+- `GET /acme/renewal-info/{certID}` (sans JWS) : `certID` = `base64url(keyIdentifier de l'AKI)` `.`
+  `base64url(octets DER du numéro de série)` (exemple de la RFC : `aYhba4dGQEHhs3uEe6CuLN4ByNQ.AIdlQyE`).
+- Réponse `{"suggestedWindow": {"start", "end"}}` : des **2/3 aux 5/6** de la durée de vie ; certificat **révoqué** →
+  fenêtre dans le passé (renouvellement immédiat). `Retry-After` = `acme.ari_retry_after_hours` × 3600 (6 h).
+  Tout certificat émis par une AC locale ; inconnu → `404`, `certID` illisible → `400`.
+- `newOrder.replaces` (`certID`) : certificat obtenu par **ce compte** par ACME (`unauthorized` sinon), pas déjà
+  remplacé par une commande non `invalid` (`alreadyReplaced`, 409). Lien `AcmeOrder.replaces`, recopié dans le
+  document de la commande ; défis habituels.
 
 ## 7. Tables
 
-`AcmeNonce(value, expires_at)` ; `AcmeAccount` ; `AcmeOrder(account, profile, status, expires_at, identifiers JSON,
-error JSON, request, certificate)` ; `AcmeAuthorization(order, identifier_type, identifier_value, wildcard, status,
+`AcmeNonce(value, expires_at)` ; `AcmeAccount(…, eab_credential)` ; `AcmeOrder(account, profile, status,
+expires_at, identifiers JSON, error JSON, request, certificate, replaces)` ; `AcmeAuthorization(order, identifier_type, identifier_value, wildcard, status,
 expires_at)` ; `AcmeChallenge(authorization, type, token, status, validated_at, error JSON, attempts,
 next_attempt_at, lab_validated)`. Pas de réutilisation d'autorisations (une autorisation par commande).
 
 Réglages (`hot`) : `acme.enabled`, `default_profile`, `base_url`, `terms_of_service_url`, `insecure_skip_validation`,
 `manual_approval`, `retry_after_seconds` (60), `nonce_lifetime_minutes` (60), `authorization_lifetime_hours` (168),
-`order_lifetime_hours` (168), `dns_resolvers`.
+`order_lifetime_hours` (168), `dns_resolvers`, `require_eab` (faux), `ari_retry_after_hours` (6).
+Clés EAB : `EnrollmentCredential(kind = acme_eab)`, clé HMAC scellée dans `sealed_secret`.
 
 ## 8. Tests
 
 - Unitaires : JWS (vecteurs RFC 7638, 7515, 8037 ; `alg` interdit, `jwk` et `kid`, base64 non canonique, signature
-  fausse, clés refusées), `keyAuthorization`, identifiants (jokers, IP), contrôle du CSR, transitions.
+  fausse, clés refusées), JWS imbriqués (`keyChange`, EAB HS256/384/512, MAC refusé ailleurs), `keyAuthorization`,
+  identifiants (jokers, IP), contrôle du CSR, transitions, `certID` (vecteur RFC 9773) et fenêtre ARI.
 - Intégration : client minimal `tests/acme_client.py` (signature `tests/acme_jws.py`), validateur remplacé
   (`app.state.acme_validation.checker`) : désactivé → 404, répertoires, comptes, nonces, commande → défi → finalize →
-  chaîne, jokers et dns-01, IP, mode lab, approbation manuelle, `revokeCert` (CRL et OCSP), administration ;
+  chaîne, jokers et dns-01, IP, mode lab, approbation manuelle, `revokeCert` (CRL et OCSP), administration,
+  `keyChange`, EAB et `acme.require_eab`, ARI et `replaces` (`tests/integration/test_acme_6b.py`) ;
   http-01 réel contre un serveur HTTP local, dns-01 réel contre un serveur DNS local (`dnspython`).
-- Interop : `deploy/acme-test.sh` (lego 5.8.1, certbot 5.10.0, pebble-challtestsrv 2.8.0).
+- Interop : `deploy/acme-test.sh` (lego 5.8.1, certbot 5.10.0, pebble-challtestsrv 2.8.0), dont ARI (`lego run`),
+  `lego accounts keyrollover`, EAB avec lego et certbot.

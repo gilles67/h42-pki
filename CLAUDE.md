@@ -20,7 +20,7 @@ Chaque niveau fournit :
 | OCSP | statut en ligne, signé par l'AC, optionnel par AC (ADR-0017) | RFC 6960, RFC 5019, RFC 8954 | `docs/protocols/ocsp.md` |
 | EST | enrôlement sur TLS, désactivé par défaut (ADR-0018) | RFC 7030 | `docs/protocols/est.md` |
 | SCEP | enrôlement équipements réseau / MDM | RFC 8894 | `docs/protocols/scep.md` |
-| ACME | enrôlement automatisé (type Let's Encrypt) | RFC 8555 (+ RFC 8737, RFC 9773) | `docs/protocols/acme.md` |
+| ACME | enrôlement automatisé (type Let's Encrypt) | RFC 8555 (+ RFC 8738, RFC 9773) | `docs/protocols/acme.md` |
 
 Stack : **Python ≥ 3.13 (ADR-0014), FastAPI, Tortoise ORM (async), `cryptography`, Pydantic v2, Typer (CLI), uv**.
 Serveur : **Uvicorn 0.54** (épinglé) piloté par un **lanceur maison** (HTTP + HTTPS intégrés, ADR-0012) ; plus de
@@ -28,16 +28,18 @@ Granian.
 
 ## 2. État actuel du code (important)
 
-**Phases 1, 1.1, 2, 3, 4, 5 et lot 6a terminés** : outillage, sécurité, modèle de données, API `/api/v1`, AC racine par CLI,
+**Phases 1 à 6 terminées (1.1 comprise)** : outillage, sécurité, modèle de données, API `/api/v1`, AC racine par CLI,
 profils, demandes, émission depuis un CSR, publication `/ca/*` et AIA caIssuers, liste des certificats (phase 1) ;
 Python 3.13, configuration en base, profils désactivables, lanceur HTTP/HTTPS intégré, certificat HTTPS émis par l'AC
 locale, santé (phase 1.1) ; fédération : invitations, inscription d'une AC fille, chaîne complète (phase 2) ;
 révocation : CRL, OCSP, statut `expired` en base, purge, contrôle par une AC fille de son statut (phase 3) ; EST :
 comptes, `cacerts`, `simpleenroll`, `simplereenroll`, `csrattrs`, `serverkeygen` (phase 4) ; SCEP : RA dédié,
 challenges, `GetCACaps`, `GetCACert`, `PKCSReq`, `CertPoll`, renouvellement, `GetCert`, `GetCRL` (phase 5) ; ACME :
-comptes, commandes, http-01, dns-01 et jokers, adresses IP, `finalize`, `revokeCert` (lot 6a). Le code suit la
-structure en couches cible ; ce qui n'existe pas encore est marqué « à venir » au §3.
-**Prochaine étape : phase 6, lot 6b (ACME `keyChange`, EAB, ARI).**
+comptes, commandes, http-01, dns-01 et jokers, adresses IP, `finalize`, `revokeCert` (lot 6a), `keyChange`, EAB,
+ARI et `replaces` (lot 6b). Le code suit la structure en couches cible ; ce qui n'existe pas encore est marqué
+« à venir » au §3.
+**Prochaine étape : phase 7 (durcissement).** Rappel daté : **15 mars 2029**, `tls_server` à 47 jours au maximum
+(SC-081v3), **à faire à la main** (`core/profiles.py`).
 
 **Décisions du 2026-11-22, en place depuis la phase 1.1** — à respecter :
 - **Configuration en base** (ADR-0011) : hors de la base, seulement une **liste fermée** de variables d'environnement
@@ -84,7 +86,10 @@ structure en couches cible ; ce qui n'existe pas encore est marqué « à venir 
 - **ACME** (ADR-0020, 2026-11-28) : **désactivé par défaut** (`acme.enabled`, 404 partout), HTTPS seulement ; un
   répertoire par profil (`/acme/{profil}/directory`, `acme.default_profile` = `tls_server`) ; URL absolues depuis
   `acme.base_url`, **jamais depuis `Host`** ; JWS sur `cryptography` (RS256, ES256, ES384, EdDSA), nonces à usage
-  unique ; **comptes ouverts** (EAB au lot 6b) ; http-01 et dns-01 (jokers par dns-01 seul), adresses IP par http-01,
+  unique ; **comptes ouverts**, ou EAB exigée pour un nouveau compte (`acme.require_eab` ; clés `acme_eab` générées,
+  HMAC 256 bits **scellée**, montrée une fois, usage limité ou réutilisable, tout profil ; comptes existants
+  maintenus) ; `keyChange` ; ARI (fenêtre des 2/3 aux 5/6 de la vie, immédiate si révoqué) et `replaces` ;
+  http-01 et dns-01 (jokers par dns-01 seul), adresses IP par http-01,
   pas de tls-alpn-01 ; **aucune restriction de domaines (risque accepté)** ; validation en tâche de fond reprise au
   démarrage ; mode lab `acme.insecure_skip_validation` **refusé en production** ; approbation du profil ou
   `acme.manual_approval` → `processing` + `Retry-After` ; chaîne `application/pem-certificate-chain` (B38) ;
@@ -107,7 +112,8 @@ structure en couches cible ; ce qui n'existe pas encore est marqué « à venir 
 - **`core/`** (pur, synchrone, testé par `tests/unit/core/test_purity.py`) : `keys.py` (`KeyAlgorithm` RSA/EC/Ed25519,
   génération, PKCS#8 DER chiffré, hachage de signature), `names.py` (`NameAttributes`, `Subject`, `rfc4514`),
   `passwords.py` (scrypt des comptes EST), `challenges.py` (challenges SCEP), `acme/` (`jws.py` JWS et empreintes,
-  `identifiers.py` identifiants et CSR de `finalize`, `states.py` transitions, `errors.py` problèmes ACME), `cms.py` (CMS et attributs SCEP,
+  `identifiers.py` identifiants et CSR de `finalize`, `states.py` transitions, `ari.py` certID et fenêtre ARI,
+  `errors.py` problèmes ACME), `cms.py` (CMS et attributs SCEP,
   `asn1crypto`), `est.py` (base64 tolérant, certs-only, `CsrAttrs`, `multipart/mixed`),
   `extensions.py` (`Extensions`, `validate_for_key`), `profiles.py` (`ProfileSpec`, `BUILTIN_PROFILES`, dont les profils
   internes `service_tls` et `scep_ra`), `csr.py` (`parse_csr`, `build_csr`), `issuance.py` (`build_self_signed` pour la racine, `plan_issuance` / `build_issued` pour le reste,
@@ -119,7 +125,7 @@ structure en couches cible ; ce qui n'existe pas encore est marqué « à venir 
   `errors.py`. `issuance.py` pose aussi le CDP et l'AIA OCSP.
 - **`keystore/`** : `KeyStore` (protocole : `generate`, `load`, `export_encrypted` pour la clé TLS,
   `export_for_enrollment` — **seul export en clair**, EST `serverkeygen` ; `decrypt` et `sign` RSA PKCS#1 v1.5 pour
-  la clé du RA SCEP, `seal` / `open` pour le CSR SCEP, erreurs `KeyOperationFailed`), `SoftwareKeyStore` (seul détenteur de la
+  la clé du RA SCEP, `seal` / `open` pour le CSR SCEP et les clés EAB, erreurs `KeyOperationFailed`), `SoftwareKeyStore` (seul détenteur de la
   passphrase), `get_keystore(settings)`, `optional_keystore(settings)`. Seul `keystore` appelle les fonctions de (dé)chiffrement de `core.keys`.
 - **`services/`** : `AuthorityService` (`init_root`, AC locale), `IssuanceService` (`submit` → `auto_approve` ou
   `approve` / `reject` → `_issue`, **seul chemin d'émission**, y compris `issue_service_certificate`), `ProfileService`
@@ -130,7 +136,8 @@ structure en couches cible ; ce qui n'existe pas encore est marqué « à venir 
   `expired`, purge), `ParentCheckService` (statut de l'AC fille auprès de sa mère), `EstAccountService` (comptes EST),
   `EstService` (EST), `client_auth` (vérification des certificats clients, B45), `ScepRaManager` (certificat RA),
 `ScepChallengeService` (challenges), `ScepService` (SCEP), `services/acme/` (`context`, `nonces`, `auth`,
-`accounts`, `orders`, `validation` (`AcmeValidation`, `NetworkChecker`), `revocation`). Transactions, audit, crypto via `asyncio.to_thread` ; le
+`accounts` (dont `keyChange`), `orders`, `validation` (`AcmeValidation`, `NetworkChecker`), `revocation`, `eab`
+(`EabService`), `ari`), `credentials` (usage limité partagé par les challenges SCEP et les clés EAB). Transactions, audit, crypto via `asyncio.to_thread` ; le
   keystore est passé explicitement et n'est construit que pour les opérations sur une clé (passphrase facultative
   ailleurs, B32).
 - **Modèles** `models/` (un fichier par agrégat : `private_key` (`purpose` `ca|tls|serverkeygen|scep_ra`), `authority`, `profile`,
@@ -155,6 +162,7 @@ structure en couches cible ; ce qui n'existe pas encore est marqué « à venir 
   `certificate list|export|revoke|delete-key`, `crl show|generate`,
   `est account create|list|show|disable|enable|reset-password|delete`,
   `scep challenge create|list|show|disable|enable|delete`, `acme account list|show|deactivate`,
+  `acme eab create|list|show|disable|enable|delete`,
   `config show|get|set|unset` ; `_runtime.py`
   ouvre la même base que le serveur et transforme les erreurs en message
   lisible (code de sortie non nul).
@@ -185,7 +193,7 @@ src/h42pki/
     keys.py  names.py  extensions.py  profiles.py  csr.py  issuance.py  publication.py  inspection.py
     hostnames.py  settings_schema.py  service_tls.py  federation.py  chain.py  validity.py  serial.py
     crl.py  ocsp.py  passwords.py  est.py  challenges.py  cms.py  errors.py     — en place
-    acme/  (jws, identifiers, states, errors)                                   — en place
+    acme/  (jws, identifiers, states, ari, errors)                              — en place
   keystore/          # base.py (KeyStore), software.py — en place ; pkcs11.py en phase 7
   models/            # private_key, authority, profile, certificate, request, audit, setting, federation, crl,
                      # enrollment, scep, acme
@@ -240,7 +248,7 @@ uv run h42pki authority init --name root --common-name "Test Root CA"   # AC rac
 uv run h42pki certificate revoke ID --reason key_compromise           # puis `crl show`, `authority check-parent`
 uv run h42pki config set est.enabled true   # EST désactivé par défaut ; `est account create NAME --password -`
 uv run h42pki config set scep.enabled true  # SCEP désactivé par défaut ; `scep challenge create [--reusable]`
-uv run h42pki config set acme.enabled true  # ACME désactivé par défaut ; `acme account list`
+uv run h42pki config set acme.enabled true  # ACME désactivé par défaut ; `acme account list`, `acme eab create`
 podman build --format docker -t h42-pki:dev .   # image (non-root, /data, `h42pki serve`, ports 8080 et 8443) ;
                                          # --format docker garde HEALTHCHECK (ADR-0016)
 deploy/bootstrap.sh [--fresh]            # hiérarchie racine + intermédiaire + émettrice, --crl --ocsp (Podman)
@@ -320,11 +328,12 @@ Avant de déclarer une tâche terminée : `ruff check`, `ruff format --check`, `
 11. La clé de l'AC ne sert jamais à TLS : le serveur HTTPS a sa propre clé (`purpose = tls`, ADR-0013). Elle ne
     sert jamais non plus à SCEP (ni déchiffrement, ni signature) : seule la clé du RA (`purpose = scep_ra`, ADR-0019)
     est passée à `KeyStore.decrypt` / `sign`.
-12. Un secret à relire (CSR SCEP qui contient le challenge) est stocké **scellé** par `KeyStore.seal`, jamais en
-    clair.
+12. Un secret à relire (CSR SCEP qui contient le challenge, clé HMAC d'une EAB ACME) est stocké **scellé** par
+    `KeyStore.seal`, jamais en clair.
 13. ACME : une URL absolue se construit depuis `acme.base_url`, jamais depuis l'en-tête `Host` ; un nonce sert une
     seule fois ; le mode lab `acme.insecure_skip_validation` est refusé en production (écriture et démarrage) et
-    toujours signalé (journal, `/health`, audit) ; ni jeton de défi ni nonce dans les journaux ou l'audit.
+    toujours signalé (journal, `/health`, audit) ; ni jeton de défi, ni nonce, ni clé HMAC dans les journaux ou
+    l'audit ; un `alg` MAC n'est accepté que dans le JWS interne d'une EAB.
 
 ## 7. Tests
 

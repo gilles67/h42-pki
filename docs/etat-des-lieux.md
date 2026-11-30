@@ -84,6 +84,7 @@ Gravité : 🔴 sécurité / perte de données · 🟠 fonctionnel · 🟡 quali
 | B58 | 🟡 | `services/scep.py` | Aucune limitation du nombre d'essais de challenge SCEP. Un essai coûte un déchiffrement RSA par la clé du RA ; l'espace des secrets (~165 bits) rend la recherche impraticable, mais des requêtes en masse occupent le serveur. | Limitation par adresse à prévoir (avant la release), avec B56 |
 | B59 | 🟡 | `core/issuance.py` | Les noms DNS des SAN sont recopiés du CSR avec leur casse : un CSR `WWW.Example.test` donne un certificat avec cette casse, alors qu'ACME compare les identifiants en minuscules (correct, DNS est insensible à la casse, mais peu lisible). Trouvé par les tests ACME. | Normaliser les SAN `dns` en minuscules à l'émission |
 | B60 | 🟡 | `services/acme/` | Aucune limitation de débit ACME : en 6a les comptes sont ouverts à tous, et chaque compte peut créer des commandes et faire lancer des validations sortantes (http-01, dns-01) sans limite. | Risque accepté (ADR-0020) ; limitation par compte et par adresse avec B56 et B58 (avant la release), EAB au lot 6b |
+| B61 | 🟡 | `services/acme/orders.py` | `replaces` : le contrôle « pas déjà remplacé » et la création de la commande ne sont pas atomiques ; deux `newOrder` simultanés avec le même `replaces` peuvent passer tous les deux (sans risque : chacun repasse les défis). | Contrainte d'unicité partielle ou verrou à l'arrivée de PostgreSQL (phase 7) |
 
 ## 3. Ce qui est bon et à garder
 

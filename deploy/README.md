@@ -88,7 +88,13 @@ hierarchy, trusting the root (`LEGO_CA_CERTIFICATES`, `REQUESTS_CA_BUNDLE`):
 - lego with the IP address of its container (http-01, RFC 8738);
 - `acme.manual_approval`: lego waits while the order is `processing`, `h42pki request approve` releases it;
 - `lego certificates revoke`, then `openssl ocsp` answers `revoked`;
-- no private key, challenge token or unused nonce in the logs of the container.
+- renewal information (ARI, RFC 9773): `lego run` leaves a valid certificate alone and renews the revoked one at
+  once, with `replaces` recorded by the server;
+- keyChange: `lego accounts keyrollover`, then the account works with its new key;
+- `acme.require_eab`: lego stops without EAB, then lego (`--eab --eab.kid --eab.hmac`) and certbot (`--eab-kid
+  --eab-hmac-key`) open accounts with keys of `h42pki acme eab create` (a single-use key is refused twice);
+- no private key, HMAC key, challenge token or unused nonce in the logs of the container, no HMAC key in the
+  audit.
 
 Images: `LEGO_IMAGE`, `CERTBOT_IMAGE`, `CHALLTESTSRV_IMAGE` select others.
 
