@@ -483,6 +483,13 @@ class AcmeSettings(_Section):
             "accounts keep working (h42pki acme account deactivate)."
         ),
     )
+    ari_retry_after_hours: int = _setting(
+        6,
+        apply=ApplyLevel.HOT,
+        description="Retry-After of a renewalInfo answer (RFC 9773): when clients ask again.",
+        ge=1,
+        le=168,
+    )
     dns_resolvers: list[str] = _setting(
         [],
         apply=ApplyLevel.HOT,

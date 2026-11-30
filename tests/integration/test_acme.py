@@ -54,6 +54,7 @@ ROUTES = [
     ("POST", "/acme/cert/00000000-0000-0000-0000-000000000000"),
     ("POST", "/acme/revoke-cert"),
     ("POST", "/acme/key-change"),
+    ("GET", "/acme/renewal-info/aYhba4dGQEHhs3uEe6CuLN4ByNQ.AIdlQyE"),
 ]
 
 
@@ -81,6 +82,7 @@ async def test_directory(client: AsyncClient) -> None:
         "newOrder": f"{BASE}/acme/new-order",
         "revokeCert": f"{BASE}/acme/revoke-cert",
         "keyChange": f"{BASE}/acme/key-change",
+        "renewalInfo": f"{BASE}/acme/renewal-info",
         "meta": {"externalAccountRequired": False, "profile": "tls_server"},
     }
     assert by_profile.json()["newOrder"] == f"{BASE}/acme/tls_client/new-order"

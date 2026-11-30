@@ -18,6 +18,7 @@ from h42pki.api.admin.deps import app_settings
 from h42pki.config import Settings
 from h42pki.core.acme.errors import AcmeError
 from h42pki.keystore import optional_keystore
+from h42pki.services.acme import ari
 from h42pki.services.acme.accounts import AccountService
 from h42pki.services.acme.auth import AcmeRequest, authenticate
 from h42pki.services.acme.context import (
@@ -29,7 +30,7 @@ from h42pki.services.acme.context import (
 )
 from h42pki.services.acme.eab import EabService
 from h42pki.services.acme.nonces import NonceService
-from h42pki.services.acme.orders import OrderService
+from h42pki.services.acme.orders import OrderService, rfc3339
 from h42pki.services.acme.revocation import AcmeRevocation
 from h42pki.services.acme.validation import AcmeValidation
 from h42pki.services.settings import SettingsService
@@ -150,6 +151,7 @@ async def _directory(acme: AcmeContext, label: str | None) -> Response:
         "newOrder": acme.new_order_url(profile),
         "revokeCert": acme.url(f"{PREFIX}/revoke-cert"),
         "keyChange": acme.url(f"{PREFIX}/key-change"),
+        "renewalInfo": acme.url(f"{PREFIX}/renewal-info"),
         "meta": meta,
     }
     return await answer(acme, document, index=acme.directory_url(profile))
@@ -271,6 +273,17 @@ async def key_change(request: Request, acme: Context) -> Response:
     account = await AccountService().key_change(acme, signed_request)
     return await answer(
         acme, AccountService.document(acme, account), location=acme.account_url(account.id)
+    )
+
+
+@router.get("/renewal-info/{cert_id}", operation_id="acme_renewal_info")
+async def renewal_info(acme: Context, cert_id: str) -> Response:
+    """RFC 9773: the suggested renewal window of a certificate; no JWS."""
+    info = await ari.renewal_info(cert_id)
+    return await answer(
+        acme,
+        {"suggestedWindow": {"start": rfc3339(info.start), "end": rfc3339(info.end)}},
+        retry_after=acme.settings.ari_retry_after_hours * 3600,
     )
 
 
