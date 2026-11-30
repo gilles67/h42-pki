@@ -11,6 +11,7 @@ ERROR_NAMESPACE = "urn:ietf:params:acme:error:"
 # Codes of RFC 8555 section 6.7 used by this server, with their HTTP status.
 STATUS = {
     "accountDoesNotExist": 400,
+    "alreadyReplaced": 409,
     "alreadyRevoked": 400,
     "badCSR": 400,
     "badNonce": 400,
@@ -19,6 +20,7 @@ STATUS = {
     "badSignatureAlgorithm": 400,
     "connection": 400,
     "dns": 400,
+    "externalAccountRequired": 403,
     "incorrectResponse": 400,
     "invalidContact": 400,
     "malformed": 400,
@@ -42,6 +44,7 @@ class AcmeError(Exception):
     detail: str
     status: int | None = None
     subproblems: list[dict[str, Any]] = field(default_factory=list)
+    headers: dict[str, str] = field(default_factory=dict)  # e.g. Location of a 409
 
     def __post_init__(self) -> None:
         if self.code not in STATUS:

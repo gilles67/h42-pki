@@ -9,6 +9,7 @@ from uuid import UUID
 from tortoise.exceptions import IntegrityError
 from tortoise.transactions import in_transaction
 
+from h42pki.core.acme import jws as acme_jws
 from h42pki.core.acme.errors import AcmeError
 from h42pki.core.acme.jws import thumbprint
 from h42pki.errors import NotFound
@@ -135,6 +136,54 @@ class AccountService:
         account = self._own(request, account_id)
         orders = await AcmeOrder.filter(account_id=account.id).order_by("-created_at").limit(1000)
         return [context.order_url(order.id) for order in orders]
+
+    async def key_change(self, context: AcmeContext, request: AcmeRequest) -> AcmeAccount:
+        """RFC 8555 section 7.3.5: the outer JWS (old key) holds a JWS signed by the new key."""
+        account = request.signed_account
+        inner = acme_jws.parse_nested(request.payload, kind="key_change")
+        if inner.url != request.jws.url:
+            raise AcmeError("malformed", "the inner url is not the url of the keyChange request")
+        new_key = acme_jws.public_key(inner.jwk or {})
+        acme_jws.verify(inner, new_key)
+        body = inner.json_payload()
+        if not isinstance(body, dict) or not isinstance(body.get("oldKey"), dict):
+            raise AcmeError("malformed", "the inner payload must hold account and oldKey")
+        if body.get("account") != context.account_url(account.id):
+            raise AcmeError("unauthorized", "the inner account is not the account of the kid")
+        old_thumbprint = account.jwk_thumbprint
+        if thumbprint(body["oldKey"]) != old_thumbprint:
+            raise AcmeError("unauthorized", "oldKey is not the current key of the account")
+        new_jwk = acme_jws.jwk_of(new_key)
+        new_thumbprint = thumbprint(new_jwk)
+        if new_thumbprint == old_thumbprint:
+            raise AcmeError("malformed", "the new key is the current key")
+        holder = await AcmeAccount.get_or_none(jwk_thumbprint=new_thumbprint)
+        if holder is not None:
+            raise AcmeError(
+                "malformed",
+                "the new key is the key of another account",
+                status=409,
+                headers={"Location": context.account_url(holder.id)},
+            )
+        try:
+            async with in_transaction():
+                updated = await AcmeAccount.filter(
+                    id=account.id, jwk_thumbprint=old_thumbprint
+                ).update(jwk=new_jwk, jwk_thumbprint=new_thumbprint)
+                if not updated:
+                    raise AcmeError("unauthorized", "the key of the account changed meanwhile")
+                await AuditLog.record(
+                    actor=actor_of(account),
+                    action="acme.account.key_change",
+                    object_type="acme_account",
+                    object_id=account.id,
+                    details={"old_thumbprint": old_thumbprint, "new_thumbprint": new_thumbprint},
+                )
+        except IntegrityError:  # the same new key registered meanwhile
+            raise AcmeError(
+                "malformed", "the new key is the key of another account", status=409
+            ) from None
+        return await AcmeAccount.get(id=account.id)
 
     # --- administration (API, CLI) --------------------------------------------------------
 

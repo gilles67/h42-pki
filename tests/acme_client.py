@@ -104,3 +104,31 @@ class AcmeClient:
 
     async def get(self, url: str) -> Response:
         return await self.post(url)
+
+    async def key_change(
+        self,
+        new_key: PrivateKey,
+        *,
+        account: str | None = None,
+        old_jwk: dict[str, Any] | None = None,
+        inner_url: str | None = None,
+        inner_extra: dict[str, Any] | None = None,
+    ) -> Response:
+        """keyChange (RFC 8555 7.3.5); on success the client signs with ``new_key`` afterwards."""
+        from h42pki.core.acme.jws import jwk_of
+        from tests.acme_jws import inner_jws
+
+        url = self.directory["keyChange"]
+        inner = inner_jws(
+            new_key,
+            {
+                "account": account if account is not None else self.kid,
+                "oldKey": old_jwk if old_jwk is not None else jwk_of(self.key.public_key()),
+            },
+            url=inner_url or url,
+            extra=inner_extra,
+        )
+        response = await self.post(url, inner)
+        if response.status_code == 200:
+            self.key = new_key
+        return response

@@ -216,3 +216,74 @@ def test_problem_document() -> None:
     assert AcmeError("orderNotReady", "x").http_status == 403
     with pytest.raises(ValueError, match="unknown ACME error"):
         AcmeError("nope", "x")
+
+
+# --- nested JWS: keyChange and external account binding --------------------------------------
+
+
+def test_key_change_inner(keys: dict[str, PrivateKey]) -> None:
+    from tests.acme_jws import inner_jws
+
+    inner = inner_jws(keys["EdDSA"], {"account": "a", "oldKey": {}}, url=URL)
+
+    parsed = acme_jws.parse_nested(inner, kind="key_change")
+    acme_jws.verify(parsed, acme_jws.public_key(parsed.jwk or {}))
+
+    assert parsed.url == URL and parsed.json_payload() == {"account": "a", "oldKey": {}}
+
+
+@pytest.mark.parametrize(
+    ("extra", "message"),
+    [
+        ({"nonce": "n"}, "must not have a nonce"),
+        ({"kid": "k"}, "needs a jwk and no kid"),
+        ({"url": ""}, "has no url"),
+        ({"alg": "HS256"}, "not accepted"),
+    ],
+)
+def test_key_change_inner_refused(
+    keys: dict[str, PrivateKey], extra: dict[str, Any], message: str
+) -> None:
+    from tests.acme_jws import inner_jws
+
+    inner = inner_jws(keys["ES256"], {}, url=URL, extra=extra)
+
+    with pytest.raises(AcmeError, match=message):
+        acme_jws.parse_nested(inner, kind="key_change")
+
+
+@pytest.mark.parametrize("alg", ["HS256", "HS384", "HS512"])
+def test_eab_mac(keys: dict[str, PrivateKey], alg: str) -> None:
+    from tests.acme_jws import eab_jws
+
+    jwk = acme_jws.jwk_of(keys["ES256"].public_key())
+    parsed = acme_jws.parse_nested(eab_jws("kid1", b"k" * 32, jwk, url=URL, alg=alg), kind="eab")
+
+    assert acme_jws.verify_mac(parsed, b"k" * 32)
+    assert not acme_jws.verify_mac(parsed, b"x" * 32)
+    assert parsed.kid == "kid1" and parsed.json_payload() == jwk
+
+
+@pytest.mark.parametrize(
+    "extra", [{"alg": "ES256"}, {"alg": "none"}, {"jwk": {}}, {"nonce": "n"}, {"kid": ""}]
+)
+def test_eab_refused(keys: dict[str, PrivateKey], extra: dict[str, Any]) -> None:
+    from tests.acme_jws import eab_jws
+
+    jwk = acme_jws.jwk_of(keys["ES256"].public_key())
+
+    with pytest.raises(AcmeError) as raised:
+        acme_jws.parse_nested(eab_jws("kid1", b"k", jwk, url=URL, extra=extra), kind="eab")
+
+    assert raised.value.code == "malformed"
+
+
+def test_mac_refused_outside_eab() -> None:
+    body = flattened({"alg": "HS256", "kid": "k", "url": URL, "nonce": "n"})
+
+    assert code_of(body) == "badSignatureAlgorithm"
+
+
+def test_nested_must_be_flattened() -> None:
+    with pytest.raises(AcmeError, match="keyChange must be a flattened JWS"):
+        acme_jws.parse_nested({"protected": "e30"}, kind="key_change")

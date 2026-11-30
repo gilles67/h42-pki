@@ -11,10 +11,11 @@ exactly one of ``jwk`` and ``kid``; ``url`` and ``nonce`` present; no unprotecte
 import base64
 import binascii
 import hashlib
+import hmac
 import json
 import re
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes, serialization
@@ -36,6 +37,8 @@ _CURVES: dict[str, tuple[type[ec.EllipticCurve], int]] = {
 }
 _EC_ALGORITHMS = {"ES256": ("P-256", hashes.SHA256), "ES384": ("P-384", hashes.SHA384)}
 _B64URL = re.compile(r"[A-Za-z0-9_-]*")
+# External account binding only (RFC 8555 section 7.3.4).
+MAC_ALGORITHMS = {"HS256": "sha256", "HS384": "sha384", "HS512": "sha512"}
 
 
 def b64url(data: bytes) -> str:
@@ -104,10 +107,46 @@ def parse(body: bytes) -> Jws:
         outer = json.loads(body)
     except (UnicodeDecodeError, json.JSONDecodeError):
         raise AcmeError("malformed", "the request is not a JSON object") from None
+    parsed = _flattened(outer, "request")
+    _check_header(parsed.protected)
+    return parsed
+
+
+def parse_nested(value: Any, *, kind: Literal["key_change", "eab"]) -> Jws:
+    """A JWS carried in a payload (RFC 8555 sections 7.3.4 and 7.3.5); signature not verified.
+
+    ``key_change``: signed by the new key (``jwk``), with ``url``, **without** ``nonce``.
+    ``eab``: a MAC (HS256, HS384, HS512) with the ``kid`` of the EAB key and ``url``, without
+    ``nonce`` nor ``jwk``. Nowhere else is a MAC accepted.
+    """
+    what = "keyChange" if kind == "key_change" else "externalAccountBinding"
+    parsed = _flattened(value, what)
+    header = parsed.protected
+    if "nonce" in header:
+        raise AcmeError("malformed", f"the inner JWS of {what} must not have a nonce")
+    if "crit" in header:
+        raise AcmeError("malformed", "no critical header parameter is supported")
+    if not isinstance(header.get("url"), str) or not header["url"]:
+        raise AcmeError("malformed", f"the inner JWS of {what} has no url")
+    alg = header.get("alg")
+    if kind == "key_change":
+        if alg not in ("RS256", "ES256", "ES384", "EdDSA"):
+            raise AcmeError("badSignatureAlgorithm", f"the algorithm {alg!r} is not accepted")
+        if not isinstance(header.get("jwk"), dict) or "kid" in header:
+            raise AcmeError("malformed", "the inner JWS of keyChange needs a jwk and no kid")
+    else:
+        if alg not in MAC_ALGORITHMS:
+            raise AcmeError("malformed", "externalAccountBinding needs HS256, HS384 or HS512")
+        if not isinstance(header.get("kid"), str) or not header["kid"] or "jwk" in header:
+            raise AcmeError("malformed", "externalAccountBinding needs a kid and no jwk")
+    return parsed
+
+
+def _flattened(outer: Any, what: str) -> Jws:
     if not isinstance(outer, dict) or set(outer) != {"protected", "payload", "signature"}:
         raise AcmeError(
             "malformed",
-            "the request must be a flattened JWS with protected, payload and signature only",
+            f"the {what} must be a flattened JWS with protected, payload and signature only",
         )
     protected_b64, payload_b64 = outer["protected"], outer["payload"]
     try:
@@ -118,13 +157,21 @@ def parse(body: bytes) -> Jws:
         raise AcmeError("malformed", "the protected header is not a JSON object")
     payload = b64url_decode(payload_b64, "payload")
     signature = b64url_decode(outer["signature"], "signature")
-    _check_header(protected)
     return Jws(
         protected=protected,
         signing_input=f"{protected_b64}.{payload_b64}".encode("ascii"),
         payload=payload,
         signature=signature,
     )
+
+
+def verify_mac(jws: Jws, key: bytes) -> bool:
+    """The MAC of an EAB JWS, compared in constant time (False when it does not match)."""
+    digest = MAC_ALGORITHMS.get(str(jws.protected.get("alg")))
+    if digest is None:
+        return False
+    expected = hmac.new(key, jws.signing_input, digest).digest()
+    return hmac.compare_digest(expected, jws.signature)
 
 
 def _check_header(protected: dict[str, Any]) -> None:

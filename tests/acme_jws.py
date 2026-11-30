@@ -53,3 +53,39 @@ def jws(
     return json.dumps(
         {"protected": protected_b64, "payload": payload_b64, "signature": b64url(signature)}
     ).encode()
+
+
+def inner_jws(
+    key: PrivateKey, payload: Any, *, url: str, extra: dict[str, Any] | None = None
+) -> dict[str, str]:
+    """The inner JWS of keyChange: signed by the new key, jwk, url, no nonce (RFC 8555 7.3.5)."""
+    protected: dict[str, Any] = {"alg": alg_of(key), "jwk": jwk_of(key.public_key()), "url": url}
+    protected.update(extra or {})
+    protected_b64 = b64url(json.dumps(protected).encode())
+    payload_b64 = b64url(json.dumps(payload).encode())
+    signature = sign_input(key, f"{protected_b64}.{payload_b64}".encode())
+    return {"protected": protected_b64, "payload": payload_b64, "signature": b64url(signature)}
+
+
+def eab_jws(
+    kid: str,
+    mac_key: bytes,
+    jwk: dict[str, Any],
+    *,
+    url: str,
+    alg: str = "HS256",
+    extra: dict[str, Any] | None = None,
+) -> dict[str, str]:
+    """externalAccountBinding (RFC 8555 7.3.4): a MAC over the jwk of the account."""
+    import hashlib
+    import hmac
+
+    protected: dict[str, Any] = {"alg": alg, "kid": kid, "url": url}
+    protected.update(extra or {})
+    protected_b64 = b64url(json.dumps(protected).encode())
+    payload_b64 = b64url(json.dumps(jwk).encode())
+    digest = {"HS256": hashlib.sha256, "HS384": hashlib.sha384, "HS512": hashlib.sha512}.get(
+        alg, hashlib.sha256
+    )
+    mac = hmac.new(mac_key, f"{protected_b64}.{payload_b64}".encode(), digest).digest()
+    return {"protected": protected_b64, "payload": payload_b64, "signature": b64url(mac)}

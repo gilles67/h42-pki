@@ -35,6 +35,9 @@ PrivateKeyFactory = Callable[[], Awaitable[PrivateKey]]
 TEST_PASSPHRASE = "test-only-passphrase"  # noqa: S105 - not a real secret
 
 
+pytest_plugins = ["tests.acme_fixtures"]  # ACME fixtures, shared by several modules
+
+
 @pytest.fixture(autouse=True)
 def isolated_environment(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[None]:
     """Drop any H42_PKI_* variable from the developer environment and the settings cache."""

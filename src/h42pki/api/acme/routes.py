@@ -105,7 +105,7 @@ async def acme_error_handler(request: Request, exc: Exception) -> Response:
     return Response(
         json.dumps(exc.document()).encode(),
         status_code=exc.http_status,
-        headers=await _headers(base),
+        headers={**await _headers(base), **exc.headers},
         media_type=PROBLEM,
     )
 
@@ -145,6 +145,7 @@ async def _directory(acme: AcmeContext, label: str | None) -> Response:
         "newAccount": acme.url(f"{PREFIX}/new-account"),
         "newOrder": acme.new_order_url(profile),
         "revokeCert": acme.url(f"{PREFIX}/revoke-cert"),
+        "keyChange": acme.url(f"{PREFIX}/key-change"),
         "meta": meta,
     }
     return await answer(acme, document, index=acme.directory_url(profile))
@@ -257,6 +258,15 @@ async def certificate(request: Request, acme: Context, order_id: UUID) -> Respon
     signed_request = await signed(request, acme)
     chain = await _orders(request).certificate_chain(acme, signed_request, order_id)
     return await answer(acme, raw=chain, media_type=PEM_CHAIN)
+
+
+@router.post("/key-change", operation_id="acme_key_change")
+async def key_change(request: Request, acme: Context) -> Response:
+    signed_request = await signed(request, acme)
+    account = await AccountService().key_change(acme, signed_request)
+    return await answer(
+        acme, AccountService.document(acme, account), location=acme.account_url(account.id)
+    )
 
 
 @router.post("/revoke-cert", operation_id="acme_revoke_cert")
