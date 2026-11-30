@@ -8,7 +8,12 @@
 #   5. an IP address in http-01 (RFC 8738) with lego;
 #   6. manual approval (acme.manual_approval): lego waits, `h42pki request approve`, certificate;
 #   7. `lego certificates revoke`, then `openssl ocsp` says revoked;
-#   8. no private key, no challenge token, no unused nonce in the logs of the container.
+#   8. renewal information (ARI, RFC 9773): `lego run` leaves a valid certificate alone and renews
+#      the revoked one at once, with `replaces` recorded by the server;
+#   9. keyChange: `lego accounts keyrollover`, then the account works with its new key only;
+#  10. external account binding: with acme.require_eab, lego is refused without EAB, then lego
+#      and certbot open accounts with a key of `h42pki acme eab create`;
+#  11. no private key, HMAC key, challenge token or unused nonce in the logs of the container.
 #
 # Usage: deploy/acme-test.sh [OUTPUT_DIRECTORY]   (the directory given to bootstrap.sh)
 set -euo pipefail
@@ -53,13 +58,14 @@ cp "$OUT/root.pem" "$WORK/root.pem"
 cleanup() {
   "$CONTAINER_ENGINE" rm -f -t 0 "$DNS" "acme-ip-$PROJECT" >/dev/null 2>&1 || true
   pki config unset acme.manual_approval >/dev/null 2>&1 || true
+  pki config unset acme.require_eab >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
 
 lego() { # lego NAME ALIAS ARGS...: lego in a container answering as ALIAS on the network
   local name="$1" alias="$2"
   shift 2
-  "$CONTAINER_ENGINE" run --rm --network "$NETWORK" --network-alias "$alias" \
+  "$CONTAINER_ENGINE" run --rm -i --network "$NETWORK" --network-alias "$alias" \
     -v "$WORK:/work:Z" -e LEGO_CA_CERTIFICATES=/work/root.pem "$LEGO_IMAGE" \
     "$@" --path "/work/$name" --log.format text
 }
@@ -182,7 +188,79 @@ lego lego www.pki.test certificates revoke --server "$SERVER/directory" --email 
   --cert.name www.pki.test --reason 4 --keep 2>&1 | grep -iE "revok|ERROR"
 expect "$(ocsp_status "$WORK/lego/certificates/www.pki.test.crt")" revoked "OCSP after revokeCert"
 
-step "no private key, no token, no unused nonce in the logs of the container"
+sql() { # sql QUERY: one value per line, from the database of the issuing CA
+  compose exec -T issuing python3 -c "
+import sqlite3, sys
+for row in sqlite3.connect('/data/h42pki.sqlite3').execute(sys.argv[1]):
+    print(*row)
+" "$1" </dev/null
+}
+fingerprint() { openssl x509 -in "$1" -noout -fingerprint -sha256; }
+
+step "renewal information (ARI): lego renews the revoked certificate only"
+manual_before="$(fingerprint "$WORK/manual/certificates/manual.pki.test.crt")"
+lego_run manual manual.pki.test --domains manual.pki.test --http --no-random-sleep 2>&1 |
+  grep -iE "renew|skip|ari|ERROR" | head -3 || true
+expect "$(fingerprint "$WORK/manual/certificates/manual.pki.test.crt")" "$manual_before" \
+  "valid certificate left alone (window not reached)"
+www_before="$(fingerprint "$WORK/lego/certificates/www.pki.test.crt")"
+lego_run lego www.pki.test --domains www.pki.test --http --no-random-sleep 2>&1 |
+  grep -iE "renew|ari|validated|responded|ERROR" | head -5
+[ "$(fingerprint "$WORK/lego/certificates/www.pki.test.crt")" != "$www_before" ] ||
+  fail "the revoked certificate was not renewed"
+printf 'OK  revoked certificate renewed at once (suggested window in the past)\n'
+expect "$(sql "SELECT count(*) FROM acme_order WHERE replaces_id IS NOT NULL")" 1 \
+  "orders recorded with replaces"
+
+step "keyChange: lego accounts keyrollover"
+account_before="$(sql "SELECT jwk_thumbprint FROM acme_account ORDER BY created_at LIMIT 1")"
+# keyrollover asks for a confirmation on the console.
+printf 'y\n' | lego lego www.pki.test accounts keyrollover --server "$SERVER/directory" \
+  --email admin@pki.test --key-type EC384 2>&1 | grep -iE "roll|key|ERROR" | head -3
+account_after="$(sql "SELECT jwk_thumbprint FROM acme_account ORDER BY created_at LIMIT 1")"
+[ "$account_after" != "$account_before" ] || fail "the key of the account did not change"
+printf 'OK  account key changed: %s -> %s\n' "$account_before" "$account_after"
+lego_run lego www.pki.test --domains www.pki.test --http --renew-force --no-random-sleep 2>&1 |
+  grep -E "validated|responded|ERROR"
+expect "$(sql "SELECT count(*) FROM audit_log WHERE action = 'acme.account.key_change'")" 1 \
+  "keyChange audited"
+
+step "external account binding: acme.require_eab"
+pki config set acme.require_eab true
+if lego_run noeab noeab.pki.test --domains noeab.pki.test --http >"$WORK/noeab.log" 2>&1; then
+  fail "an account was opened without EAB"
+fi
+# lego reads meta.externalAccountRequired in the directory and stops before newAccount (the
+# server's own externalAccountRequired answer is covered by tests/integration/test_acme_6b.py).
+grep -oE "requires External Account Binding|externalAccountRequired" "$WORK/noeab.log" |
+  head -1 || fail "no EAB requirement: $(tail -3 "$WORK/noeab.log")"
+eab="$(pki acme eab create --description "acme-test lego" 2>/dev/null)"
+eab_kid="$(awk '$1 == "kid" {print $2}' <<<"$eab")"
+eab_key="$(awk '$1 == "hmac_key" {print $2}' <<<"$eab")"
+[ -n "$eab_kid" ] && [ -n "$eab_key" ] || fail "no EAB key created"
+lego_run eab eab.pki.test --domains eab.pki.test --http --eab --eab.kid "$eab_kid" \
+  --eab.hmac "$eab_key" 2>&1 | grep -E "validated|responded|ERROR"
+check "$WORK/eab/certificates/eab.pki.test.crt"
+if lego_run eab2 eab2.pki.test --domains eab2.pki.test --http --eab --eab.kid "$eab_kid" \
+  --eab.hmac "$eab_key" >"$WORK/eab2.log" 2>&1; then
+  fail "a single-use EAB key was accepted twice"
+fi
+printf 'OK  the single-use EAB key is refused the second time\n'
+fleet="$(pki acme eab create --reusable --description "acme-test certbot" 2>/dev/null)"
+fleet_kid="$(awk '$1 == "kid" {print $2}' <<<"$fleet")"
+fleet_key="$(awk '$1 == "hmac_key" {print $2}' <<<"$fleet")"
+"$CONTAINER_ENGINE" run --rm --network "$NETWORK" --network-alias certbot-eab.pki.test \
+  -v "$WORK:/work:Z" -e REQUESTS_CA_BUNDLE=/work/root.pem "$CERTBOT_IMAGE" certonly \
+  --standalone --non-interactive --agree-tos -m admin@pki.test --server "$SERVER/directory" \
+  --eab-kid "$fleet_kid" --eab-hmac-key "$fleet_key" -d certbot-eab.pki.test \
+  --config-dir /work/certbot-eab --work-dir /work/certbot-eab/work \
+  --logs-dir /work/certbot-eab/logs 2>&1 | grep -E "Successfully|Certificate is saved|error" || true
+check "$WORK/certbot-eab/live/certbot-eab.pki.test/cert.pem"
+expect "$(sql "SELECT count(*) FROM acme_account WHERE eab_credential_id IS NOT NULL")" 2 \
+  "accounts opened with an EAB key (lego, certbot)"
+pki acme eab list
+
+step "no private key, no HMAC key, no token, no unused nonce in the logs of the container"
 logs="$(compose logs issuing 2>&1)"
 secrets="$(compose exec -T issuing python3 -c '
 import sqlite3
@@ -191,15 +269,21 @@ for table, column in (("acme_challenge", "token"), ("acme_nonce", "value")):
     for (value,) in db.execute(f"SELECT {column} FROM {table}"):
         print(value)
 ' </dev/null)"
+secrets="$(printf '%s\n%s\n%s' "$secrets" "$eab_key" "$fleet_key")"
 count=0
 while read -r secret; do
   [ -n "$secret" ] || continue
   count=$((count + 1))
-  if grep -qF -- "$secret" <<<"$logs"; then fail "a token or a nonce is in the logs"; fi
+  if grep -qF -- "$secret" <<<"$logs"; then fail "a token, a nonce or a key is in the logs"; fi
 done <<<"$secrets"
 if grep -q "PRIVATE KEY" <<<"$logs"; then fail "a private key is in the logs"; fi
-printf 'OK  none of %d tokens and nonces, no private key in %d lines of logs\n' "$count" \
-  "$(wc -l <<<"$logs")"
+printf 'OK  none of %d tokens, nonces, HMAC keys; no private key; %d lines of logs\n' \
+  "$count" "$(wc -l <<<"$logs")"
+audit="$(sql "SELECT details FROM audit_log")"
+for key in "$eab_key" "$fleet_key"; do
+  if grep -qF -- "$key" <<<"$audit"; then fail "an HMAC key is in the audit"; fi
+done
+printf 'OK  no HMAC key in %d audit entries\n' "$(wc -l <<<"$audit")"
 pki acme account list
 
 printf '\nacme-test: all checks passed\n'
