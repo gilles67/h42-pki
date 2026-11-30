@@ -18,6 +18,7 @@ from cryptography.hazmat.primitives import serialization
 from tortoise.transactions import in_transaction
 
 from h42pki.core.acme import states
+from h42pki.core.acme.ari import cert_id
 from h42pki.core.acme.errors import AcmeError
 from h42pki.core.acme.identifiers import (
     Identifier,
@@ -46,6 +47,7 @@ from h42pki.models import (
     Profile,
 )
 from h42pki.services.acme.accounts import actor_of
+from h42pki.services.acme.ari import certificate_of
 from h42pki.services.acme.auth import AcmeRequest
 from h42pki.services.acme.context import AcmeContext
 from h42pki.services.acme.payloads import AuthorizationUpdate, Finalize, NewOrder, payload
@@ -105,6 +107,7 @@ class OrderService:
                     "rejectedIdentifier",
                     f"the profile {profile} does not allow {identifier.type} identifiers",
                 )
+        replaced = await self._replaced(account, body.replaces) if body.replaces else None
         now = datetime.now(UTC)
         expires = now + timedelta(hours=context.settings.order_lifetime_hours)
         authz_expires = min(
@@ -116,6 +119,7 @@ class OrderService:
                 profile=record,
                 expires_at=expires,
                 identifiers=[identifier.document() for identifier in identifiers],
+                replaces=replaced,
             )
             for identifier in identifiers:
                 authorization = await AcmeAuthorization.create(
@@ -136,9 +140,37 @@ class OrderService:
                 action="acme.order.create",
                 object_type="acme_order",
                 object_id=order.id,
-                details={"profile": profile, "identifiers": [i.value for i in identifiers]},
+                details={
+                    "profile": profile,
+                    "identifiers": [i.value for i in identifiers],
+                    "replaces": replaced.serial_hex if replaced is not None else None,
+                },
             )
         return await self.view(context, order)
+
+    @staticmethod
+    async def _replaced(account: AcmeAccount, text: str) -> Certificate:
+        """RFC 9773 section 5: the certificate this order replaces (``replaces``).
+
+        It must have been issued to this account by ACME, and not be replaced already by another
+        order that is not invalid (a failed replacement frees it).
+        """
+        record = await certificate_of(text)
+        obtained = (
+            record is not None
+            and await AcmeOrder.filter(account_id=account.id, certificate_id=record.id).exists()
+        )
+        if record is None or not obtained:
+            raise AcmeError(
+                "unauthorized", "replaces: this account did not obtain that certificate"
+            )
+        if (
+            await AcmeOrder.filter(replaces_id=record.id)
+            .exclude(status=OrderStatus.INVALID)
+            .exists()
+        ):
+            raise AcmeError("alreadyReplaced", "replaces: that certificate is already replaced")
+        return record
 
     # --- reading --------------------------------------------------------------------------
 
@@ -171,6 +203,10 @@ class OrderService:
         }
         if order.status is OrderStatus.VALID and order.certificate_id is not None:
             document["certificate"] = context.certificate_url(order.id)
+        if order.replaces_id is not None:
+            replaced = await Certificate.get_or_none(id=order.replaces_id)
+            if replaced is not None:
+                document["replaces"] = cert_id(x509.load_der_x509_certificate(replaced.der))
         if order.error:
             document["error"] = order.error
         return OrderView(order, document)

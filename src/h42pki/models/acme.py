@@ -113,11 +113,17 @@ class AcmeOrder(TimestampedModel):
     certificate: fields.ForeignKeyNullableRelation[Certificate] = fields.ForeignKeyField(
         "models.Certificate", related_name="acme_orders", null=True, on_delete=fields.SET_NULL
     )
+    # RFC 9773 section 5: the certificate this order replaces (ARI).
+    replaces: fields.ForeignKeyNullableRelation[Certificate] = fields.ForeignKeyField(
+        "models.Certificate", related_name="acme_replacements", null=True,
+        on_delete=fields.SET_NULL,
+    )  # fmt: skip
 
     account_id: UUID
     profile_id: UUID
     request_id: UUID | None
     certificate_id: UUID | None
+    replaces_id: UUID | None
 
     class Meta:
         table = "acme_order"

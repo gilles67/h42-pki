@@ -28,6 +28,7 @@ class NewOrder(_Payload):
     identifiers: list[Any]
     notBefore: str | None = None  # noqa: N815
     notAfter: str | None = None  # noqa: N815
+    replaces: str | None = None  # RFC 9773 section 5: certID of the certificate replaced
 
 
 class AuthorizationUpdate(_Payload):

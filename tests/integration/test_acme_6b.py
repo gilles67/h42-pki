@@ -9,7 +9,7 @@ from httpx import AsyncClient
 from h42pki.core.acme.jws import jwk_of, thumbprint
 from h42pki.models import AcmeAccount, AuditLog
 from tests.acme_client import AcmeClient
-from tests.acme_fixtures import BASE, problem
+from tests.acme_fixtures import BASE, FakeChecker, problem
 
 # --- keyChange --------------------------------------------------------------------------------
 
@@ -265,3 +265,129 @@ async def test_deleted_key_keeps_the_account(client: AsyncClient) -> None:
     assert (await acme_client.get(acme_client.kid or "")).status_code == 200
     account_id = (acme_client.kid or "").rsplit("/", 1)[1]
     assert (await client.get(f"/api/v1/acme/accounts/{account_id}")).json()["eab_kid"] is None
+
+
+# --- renewal information (ARI) and replaces ---------------------------------------------------
+
+
+async def issued(acme_client: AcmeClient, app: Any, name: str, **payload: Any) -> Any:
+    """(order document, leaf certificate) of a valid order for ``name``."""
+    from cryptography import x509
+
+    from tests.acme_client import b64url, csr_der
+    from tests.acme_fixtures import validate_all
+
+    created = await acme_client.post(
+        acme_client.directory["newOrder"],
+        {"identifiers": [{"type": "dns", "value": name}], **payload},
+    )
+    if created.status_code != 201:
+        return created, None
+    await validate_all(acme_client, app, created.json())
+    key = ec.generate_private_key(ec.SECP256R1())
+    final = await acme_client.post(
+        created.json()["finalize"], {"csr": b64url(csr_der(key, [name]))}
+    )
+    chain = await acme_client.get(final.json()["certificate"])
+    return created, x509.load_pem_x509_certificates(chain.content)[0]
+
+
+async def renewal_info(client: AsyncClient, certificate: Any) -> Any:
+    from h42pki.core.acme.ari import cert_id
+
+    return await client.get(f"/acme/renewal-info/{cert_id(certificate)}")
+
+
+async def test_renewal_info(acme_client: AcmeClient, app: Any, client: AsyncClient) -> None:
+    from datetime import datetime
+
+    directory = (await client.get("/acme/directory")).json()
+    _, leaf = await issued(acme_client, app, "ari.example.test")
+
+    response = await renewal_info(client, leaf)
+
+    assert directory["renewalInfo"] == f"{BASE}/acme/renewal-info"
+    assert response.status_code == 200 and response.headers["Retry-After"] == "21600"
+    window = response.json()["suggestedWindow"]
+    start = datetime.fromisoformat(window["start"])
+    end = datetime.fromisoformat(window["end"])
+    lifetime = leaf.not_valid_after_utc - leaf.not_valid_before_utc
+    assert abs(start - (leaf.not_valid_before_utc + lifetime * 2 / 3)).total_seconds() < 1
+    assert abs(end - (leaf.not_valid_before_utc + lifetime * 5 / 6)).total_seconds() < 1
+
+
+@pytest.mark.usefixtures("revocable")
+async def test_renewal_info_after_revocation(client: AsyncClient, app: Any) -> None:
+    from datetime import UTC, datetime
+
+    from cryptography.hazmat.primitives import serialization
+
+    from tests.acme_client import b64url
+    from tests.acme_fixtures import registered
+
+    acme_client = await registered(client)
+    _, leaf = await issued(acme_client, app, "revoked.example.test")
+    der = leaf.public_bytes(serialization.Encoding.DER)
+    await acme_client.post(acme_client.directory["revokeCert"], {"certificate": b64url(der)})
+
+    window = (await renewal_info(client, leaf)).json()["suggestedWindow"]
+
+    assert datetime.fromisoformat(window["end"]) < datetime.now(UTC)
+    assert datetime.fromisoformat(window["start"]) < datetime.fromisoformat(window["end"])
+
+
+@pytest.mark.usefixtures("acme")
+@pytest.mark.parametrize(
+    ("cert_id", "status"),
+    [("aYhba4dGQEHhs3uEe6CuLN4ByNQ.AIdlQyE", 404), ("nope", 400), ("a.b.c", 400)],
+)
+async def test_renewal_info_errors(client: AsyncClient, cert_id: str, status: int) -> None:
+    response = await client.get(f"/acme/renewal-info/{cert_id}")
+
+    assert response.status_code == status and problem(response) == "malformed"
+
+
+async def test_replaces(acme_client: AcmeClient, app: Any, client: AsyncClient) -> None:
+    from h42pki.core.acme.ari import cert_id
+    from h42pki.models import AcmeOrder
+
+    _, leaf = await issued(acme_client, app, "replace.example.test")
+    replaces = cert_id(leaf)
+    other = AcmeClient(client, ec.generate_private_key(ec.SECP256R1()))
+    await other.register()
+
+    by_other = await other.post(
+        other.directory["newOrder"],
+        {"identifiers": [{"type": "dns", "value": "replace.example.test"}], "replaces": replaces},
+    )
+    first, renewed = await issued(acme_client, app, "replace.example.test", replaces=replaces)
+    second, _ = await issued(acme_client, app, "replace.example.test", replaces=replaces)
+
+    assert problem(by_other) == "unauthorized"
+    assert first.status_code == 201 and first.json()["replaces"] == replaces
+    assert renewed.serial_number != leaf.serial_number
+    assert second.status_code == 409 and problem(second) == "alreadyReplaced"
+    order = await AcmeOrder.get(id=first.headers["Location"].rsplit("/", 1)[1])
+    assert order.replaces_id is not None
+
+
+async def test_failed_replacement_frees_the_certificate(
+    acme_client: AcmeClient, app: Any, checker: FakeChecker
+) -> None:
+    from h42pki.core.acme.ari import cert_id
+
+    _, leaf = await issued(acme_client, app, "retry.example.test")
+    replaces = cert_id(leaf)
+    checker.failures = 3  # the replacing order fails its challenge
+    failed = await acme_client.post(
+        acme_client.directory["newOrder"],
+        {"identifiers": [{"type": "dns", "value": "retry.example.test"}], "replaces": replaces},
+    )
+    from tests.acme_fixtures import validate_all
+
+    await validate_all(acme_client, app, failed.json())
+    assert (await acme_client.get(failed.headers["Location"])).json()["status"] == "invalid"
+
+    retried, renewed = await issued(acme_client, app, "retry.example.test", replaces=replaces)
+
+    assert retried.status_code == 201 and renewed is not None
