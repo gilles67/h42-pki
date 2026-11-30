@@ -1,4 +1,4 @@
-"""ACME accounts (RFC 8555 section 7.3): open to every client in lot 6a (EAB in 6b)."""
+"""ACME accounts (RFC 8555 section 7.3): open to every client unless acme.require_eab, keyChange."""
 
 import re
 from dataclasses import dataclass
@@ -12,15 +12,26 @@ from tortoise.transactions import in_transaction
 from h42pki.core.acme import jws as acme_jws
 from h42pki.core.acme.errors import AcmeError
 from h42pki.core.acme.jws import thumbprint
-from h42pki.errors import NotFound
-from h42pki.models import AccountStatus, AcmeAccount, AcmeOrder, AuditLog
+from h42pki.errors import Conflict, NotFound
+from h42pki.models import AccountStatus, AcmeAccount, AcmeOrder, AuditLog, EnrollmentCredential
 from h42pki.services.acme.auth import AcmeRequest
-from h42pki.services.acme.context import AcmeContext
+from h42pki.services.acme.context import PREFIX, AcmeContext
+from h42pki.services.acme.eab import EabService
 from h42pki.services.acme.payloads import AccountUpdate, NewAccount, payload
 
 MAX_CONTACTS = 10
+INVALID_BINDING = "the external account binding is not valid"
+_DUMMY_KEY = bytes(32)  # same work when the kid is unknown
 # One address per mailto URI, without header fields (RFC 8555 section 7.3).
 _MAILTO = re.compile(r"^mailto:[^@\s?,;<>\"]{1,64}@[A-Za-z0-9.-]{1,253}\.[A-Za-z]{2,63}$")
+
+
+async def eab_kid_of(account: AcmeAccount) -> str | None:
+    """kid of the EAB key the account was opened with (None if none, or deleted since)."""
+    if account.eab_credential_id is None:
+        return None
+    credential = await EnrollmentCredential.get_or_none(id=account.eab_credential_id)
+    return credential.identifier if credential is not None else None
 
 
 def actor_of(account: AcmeAccount) -> str:
@@ -57,8 +68,15 @@ class AccountService:
             document["termsOfServiceAgreed"] = True
         return document
 
-    async def new_account(self, context: AcmeContext, request: AcmeRequest) -> AccountResult:
-        """Create the account of the key, or return the existing one (200, RFC 8555 7.3.1)."""
+    async def new_account(
+        self, context: AcmeContext, request: AcmeRequest, eab: EabService | None = None
+    ) -> AccountResult:
+        """Create the account of the key, or return the existing one (200, RFC 8555 7.3.1).
+
+        An existing account is returned as it is, whatever acme.require_eab (existing accounts
+        keep working); a new one needs an external account binding when acme.require_eab is true,
+        and one given anyway is checked and recorded.
+        """
         body = payload(NewAccount, request.payload)
         key_thumbprint = thumbprint(request.jwk)
         existing = await AcmeAccount.get_or_none(jwk_thumbprint=key_thumbprint)
@@ -72,6 +90,16 @@ class AccountService:
         if terms and not body.termsOfServiceAgreed:
             raise AcmeError("malformed", "the terms of service must be agreed to")
         contacts = _contacts(body.contact)
+        eab = eab or EabService()
+        credential: EnrollmentCredential | None = None
+        if body.externalAccountBinding is not None:
+            credential = await self._check_binding(
+                context, request, body.externalAccountBinding, eab
+            )
+        elif context.settings.require_eab:
+            raise AcmeError(
+                "externalAccountRequired", "a new account needs an external account binding"
+            )
         try:
             async with in_transaction():
                 account = await AcmeAccount.create(
@@ -81,17 +109,48 @@ class AccountService:
                     tos_agreed_at=datetime.now(UTC)
                     if terms and body.termsOfServiceAgreed
                     else None,
+                    eab_credential=credential,
                 )
+                if credential is not None:
+                    try:
+                        await eab.consume(credential, actor=actor_of(account))
+                    except Conflict:  # used meanwhile: nothing is created
+                        raise AcmeError("unauthorized", INVALID_BINDING) from None
                 await AuditLog.record(
                     actor=actor_of(account),
                     action="acme.account.create",
                     object_type="acme_account",
                     object_id=account.id,
-                    details={"jwk_thumbprint": key_thumbprint, "contacts": len(contacts)},
+                    details={
+                        "jwk_thumbprint": key_thumbprint,
+                        "contacts": len(contacts),
+                        "eab_kid": credential.identifier if credential is not None else None,
+                    },
                 )
         except IntegrityError:  # created meanwhile by the same key
             return AccountResult(await AcmeAccount.get(jwk_thumbprint=key_thumbprint), False)
         return AccountResult(account, True)
+
+    @staticmethod
+    async def _check_binding(
+        context: AcmeContext, request: AcmeRequest, binding: dict[str, Any], eab: EabService
+    ) -> EnrollmentCredential:
+        """RFC 8555 7.3.4: a MAC with the EAB key over the jwk of the request; a usable key.
+
+        Unknown, disabled, expired or exhausted key, or wrong MAC: one same answer.
+        """
+        inner = acme_jws.parse_nested(binding, kind="eab")
+        if inner.url != context.url(f"{PREFIX}/new-account"):
+            raise AcmeError(
+                "malformed", "the url of the external account binding is not newAccount"
+            )
+        if inner.json_payload() != request.jws.jwk:
+            raise AcmeError("malformed", "the external account binding must sign the jwk itself")
+        credential = await eab.usable(inner.kid or "")
+        key = await eab.mac_key(credential) if credential is not None else _DUMMY_KEY
+        if not acme_jws.verify_mac(inner, key) or credential is None:
+            raise AcmeError("unauthorized", INVALID_BINDING)
+        return credential
 
     @staticmethod
     def _own(request: AcmeRequest, account_id: UUID) -> AcmeAccount:

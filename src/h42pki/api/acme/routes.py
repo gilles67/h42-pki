@@ -27,6 +27,7 @@ from h42pki.services.acme.context import (
     directory_profile,
     origin,
 )
+from h42pki.services.acme.eab import EabService
 from h42pki.services.acme.nonces import NonceService
 from h42pki.services.acme.orders import OrderService
 from h42pki.services.acme.revocation import AcmeRevocation
@@ -137,7 +138,10 @@ def _orders(request: Request) -> OrderService:
 
 async def _directory(acme: AcmeContext, label: str | None) -> Response:
     profile = await directory_profile(acme, label)
-    meta: dict[str, Any] = {"externalAccountRequired": False, "profile": profile}
+    meta: dict[str, Any] = {
+        "externalAccountRequired": acme.settings.require_eab,
+        "profile": profile,
+    }
     if acme.settings.terms_of_service_url:
         meta["termsOfService"] = acme.settings.terms_of_service_url
     document = {
@@ -172,7 +176,8 @@ async def new_nonce(acme: Context) -> Response:
 @router.post("/new-account", operation_id="acme_new_account")
 async def new_account(request: Request, acme: Context) -> Response:
     signed_request = await signed(request, acme, jwk_allowed=True, kid_allowed=False)
-    result = await AccountService().new_account(acme, signed_request)
+    eab = EabService(optional_keystore(request.app.state.settings))
+    result = await AccountService().new_account(acme, signed_request, eab)
     return await answer(
         acme,
         AccountService.document(acme, result.account),

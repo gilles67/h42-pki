@@ -475,6 +475,14 @@ class AcmeSettings(_Section):
         ge=1,
         le=720,
     )
+    require_eab: bool = _setting(
+        False,
+        apply=ApplyLevel.HOT,
+        description=(
+            "A new account needs an external account binding (h42pki acme eab create); existing "
+            "accounts keep working (h42pki acme account deactivate)."
+        ),
+    )
     dns_resolvers: list[str] = _setting(
         [],
         apply=ApplyLevel.HOT,

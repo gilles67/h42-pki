@@ -16,6 +16,7 @@ from h42pki.models.base import TimestampedModel
 
 if TYPE_CHECKING:
     from h42pki.models.certificate import Certificate
+    from h42pki.models.enrollment import EnrollmentCredential
     from h42pki.models.profile import Profile
     from h42pki.models.request import CertificateRequest
 
@@ -78,6 +79,15 @@ class AcmeAccount(TimestampedModel):
     status = fields.CharEnumField(AccountStatus, default=AccountStatus.VALID, max_length=16)
     contact: fields.JSONField[list[str]] = fields.JSONField(default=list)  # ["mailto:..."]
     tos_agreed_at = fields.DatetimeField(null=True)
+    # The external account binding key it was opened with (RFC 8555 7.3.4), if any.
+    eab_credential: fields.ForeignKeyNullableRelation[EnrollmentCredential] = (
+        fields.ForeignKeyField(
+            "models.EnrollmentCredential", related_name="acme_accounts", null=True,
+            on_delete=fields.SET_NULL,
+        )
+    )  # fmt: skip
+
+    eab_credential_id: UUID | None
 
     class Meta:
         table = "acme_account"

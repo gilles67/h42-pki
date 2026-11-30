@@ -10,7 +10,7 @@ from h42pki.cli._runtime import CLI_ACTOR, fail, print_table, run
 from h42pki.config import Settings
 from h42pki.keystore import get_keystore
 from h42pki.models import AcmeAccount, AcmeOrder, CredentialStatus, EnrollmentCredential
-from h42pki.services.acme.accounts import AccountService
+from h42pki.services.acme.accounts import AccountService, eab_kid_of
 from h42pki.services.acme.context import origin
 from h42pki.services.acme.eab import MAX_EXPIRES_IN_HOURS, CreatedEab, EabService
 from h42pki.services.credentials import is_usable
@@ -52,17 +52,19 @@ def list_accounts() -> None:
 def show(account_id: IdArgument) -> None:
     """Show an account."""
 
-    async def operation(settings: Settings) -> tuple[AcmeAccount, int]:
+    async def operation(settings: Settings) -> tuple[AcmeAccount, int, str | None]:
         account = await AccountService.get(account_id)
-        return account, await AcmeOrder.filter(account_id=account.id).count()
+        orders = await AcmeOrder.filter(account_id=account.id).count()
+        return account, orders, await eab_kid_of(account)
 
-    account, orders = run(operation)
+    account, orders, eab_kid = run(operation)
     rows = [
         ("ID", str(account.id)),
         ("Status", account.status.value),
         ("Contact", ", ".join(account.contact) or "-"),
         ("Key", f"{account.jwk.get('kty', '?')} (thumbprint {account.jwk_thumbprint})"),
         ("Orders", str(orders)),
+        ("EAB key", eab_kid or "-"),
         ("Terms agreed", account.tos_agreed_at.isoformat() if account.tos_agreed_at else "-"),
         ("Created", account.created_at.isoformat(timespec="seconds")),
     ]

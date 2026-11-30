@@ -10,7 +10,7 @@ from h42pki.api.admin.deps import Actor
 from h42pki.api.admin.schemas import Schema
 from h42pki.api.problems import PROBLEM_RESPONSES
 from h42pki.models import AccountStatus, AcmeAccount, AcmeOrder
-from h42pki.services.acme.accounts import AccountService
+from h42pki.services.acme.accounts import AccountService, eab_kid_of
 
 router = APIRouter(prefix="/api/v1/acme/accounts", tags=["acme"], responses=PROBLEM_RESPONSES)
 
@@ -22,6 +22,7 @@ class AcmeAccountOut(Schema):
     jwk_thumbprint: str = Field(description="RFC 7638 thumbprint of the account key.")
     key_type: str = Field(description="kty of the account key (RSA, EC, OKP).")
     orders: int = Field(description="Number of orders of the account.")
+    eab_kid: str | None = Field(description="kid of the EAB key the account was opened with.")
     tos_agreed_at: datetime | None
     created_at: datetime
     updated_at: datetime
@@ -35,6 +36,7 @@ class AcmeAccountOut(Schema):
             jwk_thumbprint=account.jwk_thumbprint,
             key_type=str(account.jwk.get("kty", "?")),
             orders=await AcmeOrder.filter(account_id=account.id).count(),
+            eab_kid=await eab_kid_of(account),
             tos_agreed_at=account.tos_agreed_at,
             created_at=account.created_at,
             updated_at=account.updated_at,

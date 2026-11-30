@@ -134,3 +134,134 @@ async def test_eab_keys_api(client: AsyncClient) -> None:
 )
 async def test_eab_keys_invalid(client: AsyncClient, body: dict[str, Any]) -> None:
     assert (await client.post(EAB_API, json=body)).status_code == 422
+
+
+# --- external account binding -----------------------------------------------------------------
+
+
+async def new_eab(client: AsyncClient, **body: Any) -> tuple[str, bytes]:
+    import base64
+
+    created = (await client.post(EAB_API, json=body)).json()
+    return created["kid"], base64.urlsafe_b64decode(created["hmac_key"] + "==")
+
+
+def new_client(client: AsyncClient) -> AcmeClient:
+    return AcmeClient(client, ec.generate_private_key(ec.SECP256R1()))
+
+
+@pytest.mark.usefixtures("acme")
+@pytest.mark.parametrize("alg", ["HS256", "HS384", "HS512"])
+async def test_account_with_eab(client: AsyncClient, alg: str) -> None:
+    kid, key = await new_eab(client)
+    acme_client = new_client(client)
+
+    response = await acme_client.register(eab=(kid, key), eab_alg=alg)
+
+    assert response.status_code == 201, response.text
+    account_id = response.headers["Location"].rsplit("/", 1)[1]
+    shown = (await client.get(f"/api/v1/acme/accounts/{account_id}")).json()
+    assert shown["eab_kid"] == kid
+    assert (await client.get(f"{EAB_API}/{kid}")).json()["use_count"] == 1
+    audit = " ".join(str(e.details) for e in await AuditLog.all())
+    assert "acme.eab.use" in await AuditLog.all().values_list("action", flat=True)
+    assert key.hex() not in audit
+
+
+@pytest.mark.usefixtures("acme")
+async def test_single_use_and_reusable_keys(client: AsyncClient) -> None:
+    single = await new_eab(client)
+    fleet = await new_eab(client, max_uses=None)
+
+    first = await new_client(client).register(eab=single)
+    second = await new_client(client).register(eab=single)
+    fleet_results = [(await new_client(client).register(eab=fleet)).status_code for _ in range(3)]
+
+    assert first.status_code == 201
+    assert problem(second) == "unauthorized"
+    assert fleet_results == [201, 201, 201]
+
+
+@pytest.mark.usefixtures("acme")
+async def test_refused_bindings_get_one_answer(client: AsyncClient) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    import time_machine
+
+    good = await new_eab(client)
+    disabled = await new_eab(client)
+    await client.post(f"{EAB_API}/{disabled[0]}/disable")
+    expiring = await new_eab(client, expires_in_hours=1)
+    cases = {
+        "unknown": ("nope", good[1]),
+        "wrong MAC": (good[0], b"x" * 32),
+        "disabled": disabled,
+    }
+    answers = {}
+    for name, binding in cases.items():
+        response = await new_client(client).register(eab=binding)
+        answers[name] = (response.status_code, response.json()["type"], response.json()["detail"])
+    with time_machine.travel(datetime.now(UTC) + timedelta(hours=2)):
+        response = await new_client(client).register(eab=expiring)
+        answers["expired"] = (
+            response.status_code,
+            response.json()["type"],
+            response.json()["detail"],
+        )
+
+    assert len(set(answers.values())) == 1, answers
+    assert answers["unknown"][0] == 403 and answers["unknown"][1].endswith(":unauthorized")
+    assert await AcmeAccount.all().count() == 0
+    assert (await client.get(f"{EAB_API}/{good[0]}")).json()["use_count"] == 0
+
+
+@pytest.mark.usefixtures("acme")
+async def test_binding_must_sign_the_account_key(client: AsyncClient) -> None:
+    from tests.acme_jws import eab_jws
+
+    kid, key = await new_eab(client)
+    acme_client = new_client(client)
+    await acme_client.load()
+    other_jwk = jwk_of(ec.generate_private_key(ec.SECP256R1()).public_key())
+    wrong_payload = eab_jws(kid, key, other_jwk, url=acme_client.directory["newAccount"])
+    wrong_url = eab_jws(
+        kid, key, jwk_of(acme_client.key.public_key()), url=f"{BASE}/acme/new-order"
+    )
+
+    first = await acme_client.register(externalAccountBinding=wrong_payload)
+    second = await acme_client.register(externalAccountBinding=wrong_url)
+
+    assert problem(first) == "malformed" and problem(second) == "malformed"
+    assert (await client.get(f"{EAB_API}/{kid}")).json()["use_count"] == 0
+
+
+@pytest.mark.usefixtures("acme")
+async def test_require_eab(client: AsyncClient) -> None:
+    from h42pki.services.settings import SettingsService
+
+    existing = new_client(client)
+    assert (await existing.register()).status_code == 201
+    await SettingsService().set("acme.require_eab", True, actor="cli")
+    directory = (await client.get("/acme/directory")).json()
+    refused = await new_client(client).register()
+    still = await existing.get(existing.kid or "")
+    again = await existing.register()  # newAccount of an existing key: no EAB needed
+    accepted = await new_client(client).register(eab=await new_eab(client))
+
+    assert directory["meta"]["externalAccountRequired"] is True
+    assert problem(refused) == "externalAccountRequired" and refused.status_code == 403
+    assert still.status_code == 200 and again.status_code == 200
+    assert accepted.status_code == 201
+
+
+@pytest.mark.usefixtures("acme")
+async def test_deleted_key_keeps_the_account(client: AsyncClient) -> None:
+    kid, key = await new_eab(client)
+    acme_client = new_client(client)
+    await acme_client.register(eab=(kid, key))
+
+    await client.delete(f"{EAB_API}/{kid}")
+
+    assert (await acme_client.get(acme_client.kid or "")).status_code == 200
+    account_id = (acme_client.kid or "").rsplit("/", 1)[1]
+    assert (await client.get(f"/api/v1/acme/accounts/{account_id}")).json()["eab_kid"] is None

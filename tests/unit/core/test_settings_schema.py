@@ -51,6 +51,7 @@ EXPECTED_LEVELS = {
     "acme.nonce_lifetime_minutes": ("hot", ()),
     "acme.authorization_lifetime_hours": ("hot", ()),
     "acme.order_lifetime_hours": ("hot", ()),
+    "acme.require_eab": ("hot", ()),
     "acme.dns_resolvers": ("hot", ()),
     "logging.level": ("hot", ()),
     "logging.format": ("process", ()),

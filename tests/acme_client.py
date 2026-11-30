@@ -86,9 +86,20 @@ class AcmeClient:
         self.nonce = response.headers.get("Replay-Nonce")
         return response
 
-    async def register(self, **payload: Any) -> Response:
+    async def register(
+        self, *, eab: tuple[str, bytes] | None = None, eab_alg: str = "HS256", **payload: Any
+    ) -> Response:
+        """newAccount; ``eab`` = (kid, HMAC key) adds an external account binding."""
         if not self.directory:
             await self.load()
+        if eab is not None:
+            from h42pki.core.acme.jws import jwk_of
+            from tests.acme_jws import eab_jws
+
+            payload["externalAccountBinding"] = eab_jws(
+                eab[0], eab[1], jwk_of(self.key.public_key()),
+                url=self.directory["newAccount"], alg=eab_alg,
+            )  # fmt: skip
         response = await self.post(
             self.directory["newAccount"], {"termsOfServiceAgreed": True, **payload}, use_jwk=True
         )
