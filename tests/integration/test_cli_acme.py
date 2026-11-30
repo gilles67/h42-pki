@@ -57,3 +57,28 @@ def test_cli_accounts(account_id: str) -> None:
     assert AccountStatus.DEACTIVATED.value in plain(deactivated)
     assert "deactivated" in plain(again)
     assert missing.exit_code == 1
+
+
+def test_cli_eab_keys(account_id: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    from tests.conftest import TEST_PASSPHRASE
+
+    monkeypatch.setenv(f"{ENV_PREFIX}CA_PASSPHRASE", TEST_PASSPHRASE)
+    get_settings.cache_clear()
+    created = invoke("acme", "eab", "create", "--description", "fleet", "--reusable")
+    both = invoke("acme", "eab", "create", "--reusable", "--max-uses", "2")
+    lines = dict(line.split(maxsplit=1) for line in plain(created, "stdout").splitlines() if line)
+    kid, key = lines["kid"], lines["hmac_key"]
+    listing = invoke("acme", "eab", "list")
+    shown = invoke("acme", "eab", "show", kid)
+    disabled = invoke("acme", "eab", "disable", kid)
+    deleted = invoke("acme", "eab", "delete", kid)
+
+    assert created.exit_code == 0 and "shown this one time" in plain(created, "stderr")
+    assert f"--eab.kid {kid}" in plain(created, "stderr") and key not in plain(created, "stderr")
+    assert "--eab-hmac-key" in plain(created, "stderr")
+    assert both.exit_code == 2
+    assert kid in plain(listing) and key not in plain(listing) and "0/unlimited" in plain(listing)
+    assert "fleet" in plain(shown) and key not in plain(shown)
+    assert "disabled" in plain(disabled)
+    assert deleted.exit_code == 0
+    assert invoke("acme", "eab", "show", kid).exit_code == 1

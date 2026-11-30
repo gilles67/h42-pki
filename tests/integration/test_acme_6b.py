@@ -85,3 +85,52 @@ async def test_key_change_to_the_key_of_another_account(
 
     assert response.status_code == 409 and problem(response) == "malformed"
     assert response.headers["Location"] == other.kid
+
+
+# --- EAB keys: API ----------------------------------------------------------------------------
+
+EAB_API = "/api/v1/acme/eab"
+
+
+@pytest.mark.usefixtures("client")
+async def test_eab_keys_api(client: AsyncClient) -> None:
+    import base64
+
+    from h42pki.models import EnrollmentCredential
+
+    single = await client.post(EAB_API, json={"description": "web"})
+    reusable = await client.post(EAB_API, json={"max_uses": None, "expires_in_hours": 24})
+    kid, key = single.json()["kid"], single.json()["hmac_key"]
+    listing = await client.get(EAB_API)
+    shown = await client.get(f"{EAB_API}/{kid}")
+    disabled = await client.post(f"{EAB_API}/{kid}/disable")
+    enabled = await client.post(f"{EAB_API}/{kid}/enable")
+    deleted = await client.delete(f"{EAB_API}/{kid}")
+    missing = await client.get(f"{EAB_API}/{kid}")
+
+    assert single.status_code == 201
+    assert len(base64.urlsafe_b64decode(key + "==")) == 32
+    assert single.json()["details"]["max_uses"] == 1 and single.json()["details"]["usable"]
+    assert reusable.json()["details"]["max_uses"] is None
+    assert key not in listing.text and key not in shown.text
+    assert shown.json()["description"] == "web"
+    assert disabled.json()["status"] == "disabled" and not disabled.json()["usable"]
+    assert enabled.json()["status"] == "active"
+    assert deleted.status_code == 204 and missing.status_code == 404
+    stored = await EnrollmentCredential.get(identifier=reusable.json()["kid"])
+    assert stored.sealed_secret is not None
+    assert base64.urlsafe_b64decode(reusable.json()["hmac_key"] + "==") not in stored.sealed_secret
+    audit = " ".join(str(e.details) for e in await AuditLog.filter(action__startswith="acme.eab"))
+    assert key not in audit and reusable.json()["hmac_key"] not in audit
+    actions = await AuditLog.filter(action__startswith="acme.eab").values_list("action", flat=True)
+    assert set(actions) == {
+        "acme.eab.create", "acme.eab.disable", "acme.eab.enable", "acme.eab.delete",
+    }  # fmt: skip
+
+
+@pytest.mark.usefixtures("client")
+@pytest.mark.parametrize(
+    "body", [{"max_uses": 0}, {"expires_in_hours": 0}, {"nope": 1}, {"description": "x" * 300}]
+)
+async def test_eab_keys_invalid(client: AsyncClient, body: dict[str, Any]) -> None:
+    assert (await client.post(EAB_API, json=body)).status_code == 422

@@ -1,4 +1,5 @@
-"""Enrollment credentials of the enrollment protocols (EST; SCEP and ACME later, ADR-0018)."""
+"""Enrollment credentials of the enrollment protocols: EST accounts (ADR-0018), SCEP challenges
+(ADR-0019), ACME external account binding keys (ADR-0020)."""
 
 from enum import StrEnum
 
@@ -10,6 +11,7 @@ from h42pki.models.base import TimestampedModel
 class CredentialKind(StrEnum):
     EST_BASIC = "est_basic"  # HTTP Basic account of EST
     SCEP_CHALLENGE = "scep_challenge"  # challengePassword of SCEP, generated (ADR-0019)
+    ACME_EAB = "acme_eab"  # external account binding key of ACME, generated (ADR-0020)
 
 
 class CredentialStatus(StrEnum):
@@ -21,12 +23,14 @@ class EnrollmentCredential(TimestampedModel):
     """A secret that lets a client enrol. No profile restriction: any enabled profile (ADR-0018)."""
 
     kind = fields.CharEnumField(CredentialKind, max_length=32)
-    identifier = fields.CharField(max_length=64)  # user name (EST), challenge id (SCEP)
-    # core.passwords format (EST), sha256$<hex> (SCEP, core.challenges): never the secret.
+    identifier = fields.CharField(max_length=64)  # user name (EST), challenge id (SCEP), kid (EAB)
+    # core.passwords format (EST), sha256$<hex> (SCEP, EAB): never the secret.
     secret_hash = fields.CharField(max_length=255)
+    # The HMAC key of an EAB, sealed by the key store (it is read again to check a MAC).
+    sealed_secret = fields.BinaryField(null=True)
     status = fields.CharEnumField(CredentialStatus, default=CredentialStatus.ACTIVE, max_length=16)
     expires_at = fields.DatetimeField(null=True)
-    # SCEP challenges: uses allowed (None = reusable, for a fleet) and made. Unused by EST.
+    # SCEP challenges and EAB keys: uses allowed (None = reusable) and made. Unused by EST.
     max_uses = fields.IntField(null=True)
     use_count = fields.IntField(default=0)
     description = fields.CharField(max_length=255, null=True)

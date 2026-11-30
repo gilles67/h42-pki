@@ -19,8 +19,11 @@ from h42pki.core.challenges import (
     parse_challenge,
     secret_matches,
 )
-from h42pki.errors import Conflict, InvalidRequest, NotFound
+from h42pki.errors import InvalidRequest, NotFound
 from h42pki.models import AuditLog, CredentialKind, CredentialStatus, EnrollmentCredential
+from h42pki.services.credentials import consume_use, is_usable
+
+__all__ = ["MAX_EXPIRES_IN_HOURS", "CreatedChallenge", "ScepChallengeService", "is_usable"]
 
 MAX_EXPIRES_IN_HOURS = 24 * 365
 
@@ -32,14 +35,6 @@ class CreatedChallenge:
 
     def __repr__(self) -> str:
         return f"CreatedChallenge({self.credential.identifier})"
-
-
-def is_usable(credential: EnrollmentCredential, now: datetime) -> bool:
-    return (
-        credential.status is CredentialStatus.ACTIVE
-        and (credential.expires_at is None or credential.expires_at > now)
-        and (credential.max_uses is None or credential.use_count < credential.max_uses)
-    )
 
 
 class ScepChallengeService:
@@ -136,16 +131,8 @@ class ScepChallengeService:
 
     async def consume(self, credential: EnrollmentCredential, *, actor: str) -> None:
         """One use, inside the transaction that records the request; Conflict if exhausted."""
-        updated = await EnrollmentCredential.filter(
-            id=credential.id, use_count=credential.use_count
-        ).update(use_count=credential.use_count + 1, last_used_at=datetime.now(UTC))
-        if not updated:
-            raise Conflict("the challenge was used concurrently")
-        if credential.max_uses is not None and credential.use_count + 1 > credential.max_uses:
-            raise Conflict("the challenge is exhausted")  # pragma: no cover - checked before
-        await self._audit(
-            actor, "scep.challenge.use", credential, {"use_count": credential.use_count + 1}
-        )
+        count = await consume_use(credential, "challenge")
+        await self._audit(actor, "scep.challenge.use", credential, {"use_count": count})
 
     @staticmethod
     async def _audit(
