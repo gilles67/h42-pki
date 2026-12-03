@@ -22,7 +22,6 @@ from h42pki.api.client_cert import client_certificate, parse_client_cert_header
 from h42pki.cli.health import check
 from h42pki.config import Settings
 from h42pki.core.settings_schema import RuntimeSettings, ServerSettings
-from h42pki.db import with_pool_size
 from h42pki.errors import NoActiveAuthority
 from h42pki.heartbeat import heartbeat_age, heartbeat_path, read_heartbeat, write_heartbeat
 from h42pki.keystore import KeyStore
@@ -372,16 +371,3 @@ def test_changed_listeners() -> None:
     assert changed_listeners(base, with_server(backlog=10)) == {"http", "https"}
     hot = base.model_copy(update={"logging": base.logging.model_copy(update={"level": "debug"})})
     assert changed_listeners(base, hot) == set()
-
-
-@pytest.mark.parametrize(
-    ("url", "size", "expected"),
-    [
-        ("sqlite://data/h.sqlite3", 5, "sqlite://data/h.sqlite3"),
-        ("postgres://u@db:5432/pki", None, "postgres://u@db:5432/pki"),
-        ("postgres://u@db:5432/pki", 5, "postgres://u@db:5432/pki?maxsize=5"),
-        ("postgres://u@db/pki?ssl=true&maxsize=2", 8, "postgres://u@db/pki?ssl=true&maxsize=8"),
-    ],
-)
-def test_pool_size(url: str, size: int | None, expected: str) -> None:
-    assert with_pool_size(url, size) == expected

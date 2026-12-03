@@ -13,6 +13,7 @@ from h42pki.config import Settings, get_settings
 from h42pki.db import ensure_sqlite_directory, tortoise_config
 from h42pki.errors import H42Error
 from h42pki.services import ProfileService
+from h42pki.services.database import Purpose, prepare_schema
 
 # Recorded in the audit log for operations run on the container's command line.
 CLI_ACTOR = "cli"
@@ -46,23 +47,30 @@ def load_settings() -> Settings:
         fail(f"invalid configuration: {validation_message(exc)}", code=2)
 
 
-async def _with_database[T](settings: Settings, operation: Callable[[Settings], Awaitable[T]]) -> T:
-    """Same database as the server: schema and built-in profiles are prepared like at start-up."""
+async def _with_database[T](
+    settings: Settings, operation: Callable[[Settings], Awaitable[T]], purpose: Purpose
+) -> T:
+    """Same database as the server: schema checked (ADR-0023), built-in profiles prepared."""
     ensure_sqlite_directory(settings.database_url)
     await Tortoise.init(config=tortoise_config(settings))
     try:
-        await Tortoise.generate_schemas(safe=True)  # TODO(release): migrations (ADR-0007)
+        await prepare_schema(settings, purpose, actor=CLI_ACTOR)
         await ProfileService().sync_builtin()
         return await operation(settings)
     finally:
         await Tortoise.close_connections()
 
 
-def run[T](operation: Callable[[Settings], Awaitable[T]]) -> T:
-    """Run an async operation against the database, turning business errors into messages."""
+def run[T](
+    operation: Callable[[Settings], Awaitable[T]], *, purpose: Purpose = Purpose.COMMAND
+) -> T:
+    """Run an async operation against the database, turning business errors into messages.
+
+    ``purpose``: an existing database is only migrated by ``db upgrade`` (and the server).
+    """
     settings = load_settings()
     try:
-        return asyncio.run(_with_database(settings, operation))
+        return asyncio.run(_with_database(settings, operation, purpose))
     except H42Error as exc:
         fail(exc.detail)
     except DoesNotExist:

@@ -166,6 +166,15 @@ class Settings(BaseSettings):
     https_port: int = Field(default=8443, ge=1, le=65535)
     trusted_proxies: Annotated[list[IPNetwork], NoDecode] = Field(default_factory=list)
 
+    @field_validator("database_url")
+    @classmethod
+    def _check_database_url(cls, value: str) -> str:
+        # SQLite only for the first release (ADR-0023): backups, the server lock and restore
+        # work on one database file.
+        if not value.startswith("sqlite://"):
+            raise ValueError("only SQLite is supported (sqlite://PATH), see ADR-0023")
+        return value
+
     @field_validator("server_hostname", mode="before")
     @classmethod
     def _check_hostname(cls, value: object) -> object:

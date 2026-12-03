@@ -18,6 +18,7 @@ from h42pki.core.acme.errors import AcmeError
 from h42pki.db import ensure_sqlite_directory, tortoise_config
 from h42pki.keystore import KEY_OPERATIONS_REQUIREMENT
 from h42pki.services.acme.validation import AcmeValidation
+from h42pki.services.database import Purpose, prepare_schema
 from h42pki.services.ocsp import OcspCache
 from h42pki.services.profiles import ProfileService
 from h42pki.services.rate_limit import RateLimiter
@@ -41,12 +42,14 @@ def create_app(settings: Settings | None = None, *, manage_database: bool = True
             yield
             return
         ensure_sqlite_directory(app_settings.database_url)
-        # TODO(release): migrations instead of generate_schemas (ADR-0007).
+        # Tests build their in-memory schema from the models (fast); the migrations are checked
+        # to give the same schema (tests/integration/test_migrations.py). Anything else migrates.
+        testing = app_settings.environment == "test"
         async with RegisterTortoise(
-            app,
-            config=tortoise_config(app_settings),
-            generate_schemas=True,
+            app, config=tortoise_config(app_settings), generate_schemas=testing
         ):
+            if not testing:
+                await prepare_schema(app_settings, Purpose.SERVE, actor="system")
             await ProfileService().sync_builtin()
             yield
 

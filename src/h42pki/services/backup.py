@@ -1,0 +1,165 @@
+"""Backups of the SQLite database (ADR-0023).
+
+A backup is a consistent copy made by SQLite's online backup API, while the server writes: one
+self-contained file (rollback journal, not WAL), mode 0600, checked by ``PRAGMA integrity_check``
+before it gets its final name. The passphrase is never in it: the keys stay encrypted.
+"""
+
+import asyncio
+import os
+import sqlite3
+from contextlib import closing
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from enum import StrEnum
+from pathlib import Path
+
+from tortoise.backends.base.config_generator import expand_db_url
+
+from h42pki.core.backups import BackupKind, backup_name, backups_to_delete
+from h42pki.errors import ServiceUnavailable
+from h42pki.models import AuditLog
+
+BACKUP_DIRECTORY = "backups"
+BUSY_TIMEOUT_SECONDS = 30.0
+
+
+class BackupFailed(ServiceUnavailable):
+    title = "Backup Failed"
+
+
+def database_file(database_url: str) -> Path | None:
+    """The SQLite file of ``database_url``; None for an in-memory database."""
+    file_path = expand_db_url(database_url)["credentials"]["file_path"]
+    return None if file_path == ":memory:" else Path(file_path)
+
+
+def require_database_file(database_url: str) -> Path:
+    path = database_file(database_url)
+    if path is None:
+        raise BackupFailed("an in-memory database has no file to back up or restore")
+    return path
+
+
+def backups_directory(database: Path) -> Path:
+    return database.parent / BACKUP_DIRECTORY
+
+
+def _read_only(path: Path) -> sqlite3.Connection:
+    # immutable: a backup file is never written, and the query creates no -wal / -shm beside it.
+    return sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro&immutable=1", uri=True)
+
+
+def integrity(path: Path) -> str:
+    """``ok``, or the first problem reported by ``PRAGMA integrity_check``."""
+    try:
+        with closing(_read_only(path)) as db:
+            rows = db.execute("PRAGMA integrity_check").fetchall()
+    except sqlite3.DatabaseError as exc:
+        return f"not a readable SQLite database ({exc})"
+    return "ok" if rows == [("ok",)] else str(rows[0][0])
+
+
+def applied_migrations(path: Path) -> list[str] | None:
+    """Migrations recorded in a database file, in order; None without migration table."""
+    with closing(_read_only(path)) as db:
+        try:
+            rows = db.execute(
+                "SELECT name FROM tortoise_migrations WHERE app = 'models' ORDER BY applied_at, id"
+            ).fetchall()
+        except sqlite3.OperationalError:
+            return None
+    return [row[0] for row in rows]
+
+
+def copy_database(source: Path, target: Path) -> None:
+    """Consistent copy of ``source`` to ``target`` (0600), checked before its final name."""
+    target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    partial = target.with_name(target.name + ".partial")
+    partial.unlink(missing_ok=True)
+    os.close(os.open(partial, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+    try:
+        with (
+            closing(sqlite3.connect(source, timeout=BUSY_TIMEOUT_SECONDS)) as live,
+            closing(sqlite3.connect(partial)) as copy,
+        ):
+            live.backup(copy)  # every page in one step, under one read transaction
+            copy.execute("PRAGMA journal_mode = DELETE")  # one file, no -wal beside it
+        problem = integrity(partial)
+        if problem != "ok":
+            raise BackupFailed(f"the copy failed its integrity check: {problem}")
+        with partial.open("rb") as handle:
+            os.fsync(handle.fileno())
+        os.replace(partial, target)
+    finally:
+        partial.unlink(missing_ok=True)
+
+
+def _copy_checked(database: Path, target: Path) -> int:
+    if not database.exists():
+        raise BackupFailed(f"no database at {database}")
+    copy_database(database, target)
+    return target.stat().st_size
+
+
+@dataclass(frozen=True)
+class Backup:
+    path: Path
+    kind: BackupKind
+    version: str | None
+    size: int
+
+
+async def create_backup(
+    database: Path,
+    kind: BackupKind,
+    *,
+    version: str | None,
+    actor: str | None,
+    output: Path | None = None,
+) -> Backup:
+    """Copy ``database`` into its backups folder (or ``output``); audited when ``actor`` is set.
+
+    The pre-migration backup is audited after the migration (``db.migrate``), since the audit
+    table may only be usable then.
+    """
+    path = output or backups_directory(database) / backup_name(kind, datetime.now(UTC), version)
+    size = await asyncio.to_thread(_copy_checked, database, path)
+    backup = Backup(path, kind, version, size)
+    if actor is not None:
+        await AuditLog.record(
+            actor=actor,
+            action="db.backup",
+            object_type="database",
+            object_id=path.name,
+            details={"kind": kind.value, "size": backup.size, "schema_version": version},
+        )
+    return backup
+
+
+def rotate(database: Path, kind: BackupKind, keep: int) -> list[str]:
+    """Delete the backups of ``kind`` beyond the ``keep`` most recent ones; names deleted."""
+    directory = backups_directory(database)
+    if not directory.is_dir():
+        return []
+    names = [entry.name for entry in directory.iterdir() if entry.is_file()]
+    deleted = backups_to_delete(names, kind, keep)
+    for name in deleted:
+        (directory / name).unlink(missing_ok=True)
+    return deleted
+
+
+class VersionCheck(StrEnum):
+    CURRENT = "current"
+    OLDER = "older"  # migrated at the next start
+    NEWER = "newer"  # written by a later version: refused
+    NONE = "none"  # no migration table: empty, or created before migrations
+
+
+def compare_versions(applied: list[str] | None, code: list[str]) -> VersionCheck:
+    """Schema of a database file against the migrations of the code (applied in their order)."""
+    if not applied:
+        return VersionCheck.NONE
+    if any(name not in code for name in applied):
+        return VersionCheck.NEWER
+    return VersionCheck.CURRENT if applied[-1] == code[-1] else VersionCheck.OLDER

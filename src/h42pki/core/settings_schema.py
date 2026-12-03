@@ -724,19 +724,6 @@ class LoggingSettings(_Section):
     )
 
 
-class DatabaseSettings(_Section):
-    pool_size: int | None = _setting(
-        None,
-        apply=ApplyLevel.PROCESS,
-        description=(
-            "Maximum connections of the pool for PostgreSQL / MySQL (null = Tortoise default); "
-            "ignored with SQLite."
-        ),
-        ge=1,
-        le=100,
-    )
-
-
 class RuntimeSettings(_Section):
     """All runtime settings, by section. ``RuntimeSettings()`` holds the code defaults."""
 
@@ -749,7 +736,6 @@ class RuntimeSettings(_Section):
     scep: ScepSettings = Field(default_factory=ScepSettings)
     acme: AcmeSettings = Field(default_factory=AcmeSettings)
     logging: LoggingSettings = Field(default_factory=LoggingSettings)
-    database: DatabaseSettings = Field(default_factory=DatabaseSettings)
 
 
 @dataclass(frozen=True)

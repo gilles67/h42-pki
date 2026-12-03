@@ -76,7 +76,6 @@ EXPECTED_LEVELS = {
     "acme.dns_resolvers": ("hot", ()),
     "logging.level": ("hot", ()),
     "logging.format": ("process", ()),
-    "database.pool_size": ("process", ()),
 }
 
 
@@ -116,7 +115,6 @@ def test_defaults() -> None:
     assert settings.server.client_trust_anchors == []
     assert settings.logging.level == "info"
     assert settings.logging.format == "text"
-    assert settings.database.pool_size is None
     assert (settings.crl.validity_hours, settings.crl.regenerate_before_hours) == (168, 48)
     assert settings.ocsp.response_validity_hours == 24
     assert (settings.est.enabled, settings.est.default_profile) == (False, "")
@@ -155,7 +153,6 @@ def test_build_and_read_values() -> None:
         ({"server.client_trust_anchors": ["not a certificate"]}, "one PEM certificate"),
         ({"logging.level": "verbose"}, "debug"),
         ({"logging.format": "xml"}, "text"),
-        ({"database.pool_size": 0}, "greater than or equal to 1"),
     ],
 )
 def test_invalid_values(values: dict[str, object], message: str) -> None:

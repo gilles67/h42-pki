@@ -7,6 +7,8 @@ methods of ``MigrationExecutor`` (``_project_state``, ``_schema_editor``): Torto
 below 1.2 and the integration tests cover this path.
 """
 
+import importlib
+import pkgutil
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -40,6 +42,16 @@ def apps_config(migrations_module: str = MIGRATIONS_MODULE) -> dict[str, dict[st
             "migrations": migrations_module,
         }
     }
+
+
+def code_migrations(migrations_module: str = MIGRATIONS_MODULE) -> list[str]:
+    """Migrations of the code, in order, read without any database (numbered, linear)."""
+    package = importlib.import_module(migrations_module)
+    return sorted(
+        name
+        for _, name, is_package in pkgutil.iter_modules(package.__path__)
+        if not is_package and name[0] not in "_~"
+    )
 
 
 @dataclass(frozen=True)

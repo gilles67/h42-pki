@@ -23,6 +23,7 @@ from h42pki.models import AuditLog, EnrollmentCredential
 from h42pki.services.credentials import LockoutPolicy
 from h42pki.services.rate_limit import Category
 from h42pki.services.scep_challenges import ScepChallengeService
+from h42pki.services.schema import apply_migrations
 from h42pki.services.settings import SettingsService
 from tests.cli_helpers import plain
 from tests.integration import test_scep_pki
@@ -149,7 +150,7 @@ def test_cli_unlock(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
         settings = get_settings()
         ensure_sqlite_directory(settings.database_url)
         await Tortoise.init(config=tortoise_config(settings))
-        await Tortoise.generate_schemas()
+        await apply_migrations()  # a CLI database: migrated, as the CLI expects
         text = await challenge()
         policy = LockoutPolicy.minutes(1, 15)
         await ScepChallengeService().check(_wrong(text), lockout=policy)

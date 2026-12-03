@@ -1,23 +1,32 @@
 """Schema migrations (ADR-0023): models without migration, migrated schema, status, rollback."""
 
+import asyncio
 import re
 import sqlite3
+import stat
 import sys
 from collections.abc import AsyncIterator
 from pathlib import Path
 
 import pytest
+from pydantic import ValidationError
 from tortoise import Tortoise, connections
 from tortoise.migrations.autodetector import MigrationAutodetector
+from typer.testing import CliRunner
 
+from h42pki.cli import app
+from h42pki.config import ENV_PREFIX, Settings, get_settings
 from h42pki.db import config_for_url
-from h42pki.errors import SchemaMismatch
+from h42pki.errors import MigrationFailed, SchemaMismatch
+from h42pki.models import AuditLog
+from h42pki.services.database import Purpose, prepare_schema
 from h42pki.services.schema import (
     MIGRATION_TABLE,
     apply_migrations,
     apps_config,
     schema_status,
 )
+from tests.cli_helpers import plain
 
 FAKE_MIGRATIONS = "h42pki_test_migrations"
 INITIAL = Path(__file__).parents[2] / "src" / "h42pki" / "migrations" / "0001_initial.py"
@@ -192,3 +201,107 @@ async def test_no_foreign_key_cycle_between_models(database: Path) -> None:
 
     cycles = [name for name in graph if reaches(name, name, set())]
     assert cycles == []
+
+
+# --- opening the database (services/database.py) ----------------------------------------------
+
+
+def _settings(path: Path) -> Settings:
+    return Settings(database_url=f"sqlite://{path.as_posix()}", environment="test")
+
+
+def _backups(path: Path) -> list[str]:
+    folder = path.parent / "backups"
+    return sorted(entry.name for entry in folder.iterdir()) if folder.is_dir() else []
+
+
+async def test_empty_database_is_migrated_without_backup(database: Path) -> None:
+    prepared = await prepare_schema(_settings(database), Purpose.COMMAND, actor="cli")
+
+    assert prepared.applied == ("0001_initial",) and prepared.backup is None
+    assert _backups(database) == []
+    assert not await AuditLog.filter(action="db.migrate").exists()  # nothing to tell
+
+
+async def test_up_to_date_database_is_left_alone(database: Path) -> None:
+    await apply_migrations()
+
+    prepared = await prepare_schema(_settings(database), Purpose.SERVE, actor="system")
+
+    assert prepared.applied == () and prepared.backup is None and _backups(database) == []
+
+
+async def test_server_migrates_after_a_backup(database: Path, fake_migrations: Path) -> None:
+    await apply_migrations(FAKE_MIGRATIONS)
+    await AuditLog.record(actor="cli", action="before", object_type="t", object_id="1")
+    _second_migration(fake_migrations, "ops.RunSQL('CREATE TABLE second_table (id INTEGER)')")
+
+    prepared = await prepare_schema(
+        _settings(database), Purpose.SERVE, actor="system", migrations_module=FAKE_MIGRATIONS
+    )
+    entry = await AuditLog.get(action="db.migrate")
+
+    assert prepared.applied == ("0002_second",) and prepared.backup is not None
+    assert _backups(database) == [prepared.backup.name]
+    assert prepared.backup.name.startswith("pre-migration-")
+    assert prepared.backup.name.endswith("-0001_initial.sqlite3")
+    assert stat.S_IMODE(prepared.backup.stat().st_mode) == 0o600
+    with sqlite3.connect(prepared.backup) as copy:  # the database before the migration
+        names = {row[0] for row in copy.execute("SELECT name FROM sqlite_master")}
+        assert "second_table" not in names
+        assert copy.execute("SELECT action FROM audit_log").fetchall() == [("before",)]
+    assert entry.actor == "system" and entry.details["applied"] == ["0002_second"]
+    assert entry.details["backup"] == prepared.backup.name
+
+
+async def test_command_refuses_a_database_behind_the_code(
+    database: Path, fake_migrations: Path
+) -> None:
+    await apply_migrations(FAKE_MIGRATIONS)
+    _second_migration(fake_migrations, "ops.RunSQL('CREATE TABLE second_table (id INTEGER)')")
+
+    with pytest.raises(SchemaMismatch, match="h42pki db upgrade"):
+        await prepare_schema(
+            _settings(database), Purpose.COMMAND, actor="cli", migrations_module=FAKE_MIGRATIONS
+        )
+
+    assert _backups(database) == []
+
+
+async def test_failed_migration_names_the_backup(database: Path, fake_migrations: Path) -> None:
+    await apply_migrations(FAKE_MIGRATIONS)
+    _second_migration(fake_migrations, "ops.RunSQL('SELECT * FROM nowhere')")
+
+    with pytest.raises(MigrationFailed) as failure:
+        await prepare_schema(
+            _settings(database), Purpose.UPGRADE, actor="cli", migrations_module=FAKE_MIGRATIONS
+        )
+
+    (backup,) = _backups(database)
+    assert "rolled back" in failure.value.detail and "stays at 0001_initial" in failure.value.detail
+    assert backup in failure.value.detail and "h42pki restore" in failure.value.detail
+
+
+def test_only_sqlite_is_accepted() -> None:
+    with pytest.raises(ValidationError, match="only SQLite is supported"):
+        Settings(database_url="postgres://user@db:5432/pki")
+
+
+def test_cli_refuses_a_database_created_before_migrations(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "legacy.sqlite3"
+
+    async def legacy() -> None:
+        await _open(path)
+        await Tortoise.generate_schemas()
+        await Tortoise.close_connections()
+
+    asyncio.run(legacy())
+    monkeypatch.setenv(f"{ENV_PREFIX}DATABASE_URL", f"sqlite://{path.as_posix()}")
+    get_settings.cache_clear()
+
+    result = CliRunner().invoke(app, ["profile", "list"])
+
+    assert result.exit_code == 1
+    assert "created before migrations" in plain(result) and "Traceback" not in plain(result)

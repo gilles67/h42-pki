@@ -12,6 +12,7 @@ from h42pki.cli import app
 from h42pki.config import ENV_PREFIX, get_settings
 from h42pki.db import ensure_sqlite_directory, tortoise_config
 from h42pki.models import AccountStatus, AcmeAccount
+from h42pki.services.schema import apply_migrations
 from tests.cli_helpers import plain
 
 runner = CliRunner()
@@ -29,7 +30,7 @@ def account_id(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> str:
         settings = get_settings()
         ensure_sqlite_directory(settings.database_url)
         await Tortoise.init(config=tortoise_config(settings))
-        await Tortoise.generate_schemas()
+        await apply_migrations()  # a CLI database: migrated, as the CLI expects
         account = await AcmeAccount.create(
             jwk={"kty": "EC"}, jwk_thumbprint="thumb", contact=["mailto:a@example.test"]
         )

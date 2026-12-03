@@ -14,10 +14,14 @@ from h42pki.logs import configure_logging
 from h42pki.main import create_app
 from h42pki.server.launcher import Launcher
 from h42pki.services.authority import AuthorityService
+from h42pki.services.database import Purpose, prepare_schema
 from h42pki.services.profiles import ProfileService
 from h42pki.services.settings import SettingsService, check_lab_mode
 
 log = logging.getLogger(__name__)
+
+# Audit actor of what the server does by itself (migration at start-up).
+SYSTEM_ACTOR = "system"
 
 
 def install_signal_handlers(stop: asyncio.Event) -> None:
@@ -31,25 +35,27 @@ def install_signal_handlers(stop: asyncio.Event) -> None:
 
 
 async def open_database(settings: Settings) -> None:
-    """Schema and built-in profiles, as the lifespan does; ``database.pool_size`` applied."""
+    """Schema migrated after a backup if needed (ADR-0023), then the built-in profiles."""
     ensure_sqlite_directory(settings.database_url)
     await Tortoise.init(config=tortoise_config(settings))
-    # TODO(release): migrations instead of generate_schemas (ADR-0007).
-    await Tortoise.generate_schemas(safe=True)
+    prepared = await prepare_schema(settings, Purpose.SERVE, actor=SYSTEM_ACTOR)
+    if prepared.applied:
+        log.info(
+            "database schema migrated to %s (%s)",
+            prepared.applied[-1],
+            f"backup {prepared.backup}" if prepared.backup else "new database",
+        )
     await ProfileService().sync_builtin()
-    pool_size = (await SettingsService().effective()).database.pool_size
-    if pool_size is not None and not settings.database_url.startswith("sqlite://"):
-        # Process level setting: read from the database, so reconnect with it.
-        await Tortoise.close_connections()
-        await Tortoise.init(config=tortoise_config(settings, pool_size=pool_size))
 
 
 async def run_server(settings: Settings, stop: asyncio.Event | None = None) -> None:
     """Run the launcher until ``stop`` is set (by a signal when not given)."""
     stop = stop or asyncio.Event()
     install_signal_handlers(stop)
-    await open_database(settings)
+    # Defaults until the settings can be read: the migration at start-up is logged.
+    configure_logging("text", "info")
     try:
+        await open_database(settings)
         # A CA with CRL or OCSP must serve them (ADR-0017): refused before anything starts.
         await AuthorityService.check_serving(idle=settings.idle)
         # ACME lab mode (no validation) never runs in production (ADR-0020).
