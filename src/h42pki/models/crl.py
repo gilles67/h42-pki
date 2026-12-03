@@ -14,7 +14,7 @@ if TYPE_CHECKING:
 
 
 class Crl(TimestampedModel):
-    """A signed CRL, stored in DER. The current one is the highest number; older ones are kept."""
+    """A signed CRL, stored in DER. The current one has the highest number, older ones are kept."""
 
     authority: fields.ForeignKeyRelation[Authority] = fields.ForeignKeyField(
         "models.Authority", related_name="crls", on_delete=fields.RESTRICT

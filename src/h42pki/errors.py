@@ -123,3 +123,22 @@ class PayloadTooLarge(H42Error):
 
     status_code = 413
     title = "Content Too Large"
+
+
+class SchemaMismatch(ServiceUnavailable):
+    """The database schema does not match the code: newer, created before migrations, or behind
+    the code where only an explicit upgrade may migrate it (ADR-0023)."""
+
+    title = "Database Schema Mismatch"
+
+
+class MigrationFailed(ServiceUnavailable):
+    """A migration failed: it was rolled back, the message names the backup to restore."""
+
+    title = "Migration Failed"
+
+
+class ServerRunning(Conflict):
+    """The exclusive lock of `h42pki serve` is held: the command needs the server stopped."""
+
+    title = "Server Running"

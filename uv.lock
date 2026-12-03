@@ -563,7 +563,7 @@ requires-dist = [
     { name = "httpx", specifier = ">=0.28.1" },
     { name = "pydantic-settings", specifier = ">=2.14.1" },
     { name = "pykcs11", marker = "extra == 'pkcs11'", specifier = ">=1.5.21" },
-    { name = "tortoise-orm", specifier = ">=1.1.7" },
+    { name = "tortoise-orm", specifier = ">=1.1.7,<1.2" },
     { name = "typer", specifier = ">=0.26.2" },
     { name = "tzdata", specifier = ">=2026.6" },
     { name = "uvicorn", specifier = ">=0.54,<0.55" },
