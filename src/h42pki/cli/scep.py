@@ -12,6 +12,7 @@ import typer
 from h42pki.cli._runtime import CLI_ACTOR, fail, print_table, run
 from h42pki.config import Settings
 from h42pki.models import CredentialStatus, EnrollmentCredential
+from h42pki.services.credentials import is_locked
 from h42pki.services.scep_challenges import (
     MAX_EXPIRES_IN_HOURS,
     CreatedChallenge,
@@ -37,9 +38,12 @@ def _uses(credential: EnrollmentCredential) -> str:
 
 
 def _status(credential: EnrollmentCredential) -> str:
+    now = datetime.now(UTC)
     if credential.status is CredentialStatus.DISABLED:
         return "disabled"
-    return "usable" if is_usable(credential, datetime.now(UTC)) else "spent"
+    if is_locked(credential, now):
+        return "locked"
+    return "usable" if is_usable(credential, now) else "spent"
 
 
 @challenge_app.command()
@@ -107,6 +111,10 @@ def show(challenge_id: IdArgument) -> None:
         ("Description", credential.description or "-"),
         ("Created", f"{_when(credential.created_at)} by {credential.created_by}"),
         ("Last used", _when(credential.last_used_at)),
+        (
+            "Locked until",
+            _when(credential.locked_until) if is_locked(credential, datetime.now(UTC)) else "-",
+        ),
     ]
     width = max(len(label) for label, _ in rows)
     for label, value in rows:
@@ -131,6 +139,18 @@ def disable(challenge_id: IdArgument) -> None:
 def enable(challenge_id: IdArgument) -> None:
     """Enable a challenge again."""
     _set(challenge_id, CredentialStatus.ACTIVE)
+
+
+@challenge_app.command()
+def unlock(challenge_id: IdArgument) -> None:
+    """Release a challenge ID locked after repeated wrong secrets (released on its own after
+    scep.challenge_lockout_minutes otherwise)."""
+
+    async def operation(settings: Settings) -> EnrollmentCredential:
+        return await ScepChallengeService().unlock(challenge_id, actor=CLI_ACTOR)
+
+    credential = run(operation)
+    typer.secho(f"SCEP challenge {credential.identifier} unlocked.", fg="green")
 
 
 @challenge_app.command()

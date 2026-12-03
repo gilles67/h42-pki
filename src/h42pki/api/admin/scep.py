@@ -12,6 +12,7 @@ from h42pki.api.admin.deps import Actor
 from h42pki.api.admin.schemas import Schema
 from h42pki.api.problems import PROBLEM_RESPONSES
 from h42pki.models import CredentialStatus, EnrollmentCredential
+from h42pki.services.credentials import is_locked
 from h42pki.services.scep_challenges import (
     MAX_EXPIRES_IN_HOURS,
     ScepChallengeService,
@@ -40,13 +41,17 @@ class ScepChallengeOut(Schema):
     created_by: str
     created_at: datetime
     last_used_at: datetime | None
+    locked_until: datetime | None = Field(
+        description="End of a lockout after repeated wrong secrets; null when not locked."
+    )
 
     @classmethod
     def from_model(cls, credential: EnrollmentCredential) -> "ScepChallengeOut":
+        now = datetime.now(UTC)
         return cls(
             id=credential.identifier,
             status=credential.status,
-            usable=is_usable(credential, datetime.now(UTC)),
+            usable=is_usable(credential, now) and not is_locked(credential, now),
             max_uses=credential.max_uses,
             use_count=credential.use_count,
             expires_at=credential.expires_at,
@@ -54,6 +59,7 @@ class ScepChallengeOut(Schema):
             created_by=credential.created_by,
             created_at=credential.created_at,
             last_used_at=credential.last_used_at,
+            locked_until=credential.locked_until if is_locked(credential, now) else None,
         )
 
 
@@ -99,6 +105,14 @@ async def enable_challenge(challenge_id: str, actor: Actor) -> ScepChallengeOut:
         challenge_id, CredentialStatus.ACTIVE, actor=actor
     )
     return ScepChallengeOut.from_model(credential)
+
+
+@router.post("/{challenge_id}/unlock")
+async def unlock_challenge(challenge_id: str, actor: Actor) -> ScepChallengeOut:
+    """Release a challenge ID locked after repeated wrong secrets (ADR-0021)."""
+    return ScepChallengeOut.from_model(
+        await ScepChallengeService().unlock(challenge_id, actor=actor)
+    )
 
 
 @router.delete("/{challenge_id}", status_code=status.HTTP_204_NO_CONTENT)

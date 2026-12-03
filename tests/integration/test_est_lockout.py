@@ -22,7 +22,10 @@ from h42pki.services.credentials import LockoutPolicy
 from h42pki.services.est_accounts import EstAccountService
 from h42pki.services.settings import SettingsService
 from tests.cli_helpers import plain
-from tests.integration.test_est import PASSWORD, basic, csr_body, enroll, est  # noqa: F401
+from tests.integration import test_est
+from tests.integration.test_est import PASSWORD, basic, csr_body, enroll
+
+est = test_est.est  # fixture shared with the EST tests
 
 KeyFor = Callable[[KeyAlgorithm], Any]
 WRONG = "not the password"

@@ -58,10 +58,12 @@ from h42pki.services.client_auth import (
     VerifiedClient,
     verify_client_certificate,
 )
+from h42pki.services.credentials import LockoutPolicy
 from h42pki.services.crl import CrlService
 from h42pki.services.issuance import IssuanceService
 from h42pki.services.profiles import ProfileService, spec_of
 from h42pki.services.publication import PublicationService
+from h42pki.services.rate_limit import RateLimiter
 from h42pki.services.scep_challenges import ScepChallengeService
 from h42pki.services.scep_ra import RaKey, ScepRaManager
 from h42pki.services.settings import SettingsService
@@ -116,9 +118,13 @@ def _signed_by_existing(message: PkiMessage, csr: x509.CertificateSigningRequest
 
 
 class ScepService:
-    def __init__(self, keystore: KeyStore | None = None) -> None:
-        """``keystore`` is needed by PKIOperation (RA decryption and signature, issuance)."""
+    def __init__(
+        self, keystore: KeyStore | None = None, *, limiter: RateLimiter | None = None
+    ) -> None:
+        """``keystore`` is needed by PKIOperation (RA decryption and signature, issuance);
+        ``limiter`` holds the lockouts of unknown challenge IDs (ADR-0021)."""
         self._key_store = keystore
+        self._limiter = limiter
 
     @property
     def _keystore(self) -> KeyStore:
@@ -231,7 +237,7 @@ class ScepService:
     ) -> Outcome:
         match message.message_type:
             case MessageType.PKCS_REQ | MessageType.RENEWAL_REQ:
-                return await self._enrol(message, content, profile=profile)
+                return await self._enrol(message, content, profile=profile, settings=settings)
             case MessageType.CERT_POLL:
                 return await self._poll(message)
             case MessageType.GET_CERT:
@@ -243,7 +249,9 @@ class ScepService:
 
     # --- PKCSReq, RenewalReq, CertPoll ----------------------------------------------------
 
-    async def _enrol(self, message: PkiMessage, content: bytes, *, profile: str) -> Outcome:
+    async def _enrol(
+        self, message: PkiMessage, content: bytes, *, profile: str, settings: ScepSettings
+    ) -> Outcome:
         authority = await _local_authority()
         transaction = await ScepTransaction.get_or_none(
             authority_id=authority.id, transaction_id=message.transaction_id
@@ -260,7 +268,7 @@ class ScepService:
             message, parsed.csr
         )
         requester, profile, credential, previous = await self._authorize(
-            message, parsed.csr, profile=profile, renewal=renewal
+            message, parsed.csr, profile=profile, renewal=renewal, settings=settings
         )
         if profile in await ProfileService.disabled():
             raise ScepError(FailInfo.BAD_REQUEST, f"profile {profile} is disabled")
@@ -312,10 +320,17 @@ class ScepService:
         *,
         profile: str,
         renewal: bool,
+        settings: ScepSettings,
     ) -> tuple[str, str, EnrollmentCredential | None, Certificate | None]:
         """Requester, profile, challenge to consume and renewed certificate of a request."""
         if not renewal:
-            credential = await ScepChallengeService().check(_challenge_of(csr))
+            # A locked challenge ID is refused like a wrong challenge (ADR-0021).
+            lockout = LockoutPolicy.minutes(
+                settings.challenge_lockout_threshold, settings.challenge_lockout_minutes
+            )
+            credential = await ScepChallengeService().check(
+                _challenge_of(csr), lockout=lockout, limiter=self._limiter
+            )
             if credential is None:
                 raise ScepError(FailInfo.BAD_REQUEST, "invalid challenge password")
             return f"scep:{credential.identifier}", profile, credential, None

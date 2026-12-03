@@ -6,6 +6,7 @@ of the same transaction consumes nothing (``services/scep.py``).
 """
 
 import builtins
+import logging
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
@@ -21,7 +22,19 @@ from h42pki.core.challenges import (
 )
 from h42pki.errors import InvalidRequest, NotFound
 from h42pki.models import AuditLog, CredentialKind, CredentialStatus, EnrollmentCredential
-from h42pki.services.credentials import consume_use, is_usable
+from h42pki.services.credentials import (
+    LockoutPolicy,
+    clear_failures,
+    consume_use,
+    is_locked,
+    is_usable,
+    record_failure,
+)
+from h42pki.services.rate_limit import Category, RateLimiter
+
+log = logging.getLogger(__name__)
+
+SYSTEM_ACTOR = "system"
 
 __all__ = ["MAX_EXPIRES_IN_HOURS", "CreatedChallenge", "ScepChallengeService", "is_usable"]
 
@@ -115,18 +128,99 @@ class ScepChallengeService:
             await EnrollmentCredential.filter(id=credential.id).delete()
             await self._audit(actor, "scep.challenge.delete", credential, {})
 
-    async def check(self, text: str | None) -> EnrollmentCredential | None:
-        """The usable challenge matching ``text``, or None (same work whatever the reason)."""
+    async def check(
+        self,
+        text: str | None,
+        *,
+        lockout: LockoutPolicy | None = None,
+        limiter: RateLimiter | None = None,
+    ) -> EnrollmentCredential | None:
+        """The usable challenge matching ``text``, or None (same answer whatever the reason).
+
+        With ``lockout``, a challenge ID with repeated wrong secrets is refused before any
+        comparison until the lockout ends (ADR-0021); an unknown ID is locked the same way in
+        the memory of ``limiter``.
+        """
+        now = datetime.now(UTC)
         parsed = parse_challenge(text) if text is not None else None
         credential = (
             await EnrollmentCredential.get_or_none(kind=self.KIND, identifier=parsed.identifier)
             if parsed is not None
             else None
         )
+        if (
+            lockout is not None
+            and parsed is not None
+            and self._locked(credential, parsed.identifier, limiter, now)
+        ):
+            return None
         stored = credential.secret_hash if credential is not None else None
         matches = secret_matches(parsed.secret if parsed is not None else "", stored)
-        if credential is None or not matches or not is_usable(credential, datetime.now(UTC)):
-            return None
+        if credential is not None and matches:
+            await clear_failures(credential)
+            return credential if is_usable(credential, now) else None
+        if lockout is not None and parsed is not None:
+            await self._failed(credential, parsed.identifier, lockout, limiter, now)
+        return None
+
+    @staticmethod
+    def _locked(
+        credential: EnrollmentCredential | None,
+        identifier: str,
+        limiter: RateLimiter | None,
+        now: datetime,
+    ) -> bool:
+        if credential is not None:
+            return is_locked(credential, now)
+        return limiter is not None and limiter.lockout(Category.SCEP_LOCKOUT, identifier).is_locked(
+            now
+        )
+
+    async def _failed(
+        self,
+        credential: EnrollmentCredential | None,
+        identifier: str,
+        lockout: LockoutPolicy,
+        limiter: RateLimiter | None,
+        now: datetime,
+    ) -> None:
+        if credential is not None:
+            if await record_failure(credential, lockout, now):
+                log.warning(
+                    "SCEP challenge %s locked until %s after %d wrong secrets",
+                    credential.identifier,
+                    credential.locked_until,
+                    credential.failed_attempts,
+                )
+                await self._audit(
+                    SYSTEM_ACTOR,
+                    "scep.challenge.locked",
+                    credential,
+                    {
+                        "failures": credential.failed_attempts,
+                        "locked_until": credential.locked_until.isoformat()
+                        if credential.locked_until
+                        else None,
+                    },
+                )
+        elif limiter is not None:
+            before = limiter.lockout(Category.SCEP_LOCKOUT, identifier)
+            after = before.register_failure(
+                threshold=lockout.threshold, duration=lockout.duration, now=now
+            )
+            limiter.set_lockout(Category.SCEP_LOCKOUT, identifier, after)
+            if after.newly_locked(before, now):
+                log.info("SCEP: unknown challenge ID locked after %d failures", after.failures)
+
+    async def unlock(self, identifier: str, *, actor: str) -> EnrollmentCredential:
+        """Release a locked challenge at once (``h42pki scep challenge unlock``)."""
+        credential = await self.get(identifier)
+        was_locked = is_locked(credential, datetime.now(UTC))
+        async with in_transaction():
+            await clear_failures(credential)
+            await self._audit(
+                actor, "scep.challenge.unlock", credential, {"was_locked": was_locked}
+            )
         return credential
 
     async def consume(self, credential: EnrollmentCredential, *, actor: str) -> None:

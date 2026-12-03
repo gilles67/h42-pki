@@ -381,6 +381,33 @@ class ScepSettings(_Section):
         ge=1,
         le=824,
     )
+    pki_operations_per_minute: int = _setting(
+        60,
+        apply=ApplyLevel.HOT,
+        description=(
+            "PKIOperation requests per client address and minute, counted before any RA "
+            "decryption; beyond, 429 with Retry-After."
+        ),
+        ge=1,
+        le=100000,
+    )
+    challenge_lockout_threshold: int = _setting(
+        5,
+        apply=ApplyLevel.HOT,
+        description=(
+            "Wrong secrets for one challenge ID, within scep.challenge_lockout_minutes, that "
+            "lock that ID for scep.challenge_lockout_minutes (refused like a wrong challenge)."
+        ),
+        ge=1,
+        le=1000,
+    )
+    challenge_lockout_minutes: int = _setting(
+        15,
+        apply=ApplyLevel.HOT,
+        description="Duration of a SCEP challenge lockout, and window of the failures that count.",
+        ge=1,
+        le=1440,
+    )
 
     @field_validator("default_profile")
     @classmethod
