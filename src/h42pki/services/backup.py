@@ -17,7 +17,9 @@ from pathlib import Path
 from tortoise.backends.base.config_generator import expand_db_url
 
 from h42pki.core.backups import BackupKind, backup_name, backups_to_delete
+from h42pki.core.errors import InvalidPassphrase
 from h42pki.errors import ServiceUnavailable
+from h42pki.keystore import KeyStore
 from h42pki.models import AuditLog
 
 BACKUP_DIRECTORY = "backups"
@@ -163,3 +165,66 @@ def compare_versions(applied: list[str] | None, code: list[str]) -> VersionCheck
     if any(name not in code for name in applied):
         return VersionCheck.NEWER
     return VersionCheck.CURRENT if applied[-1] == code[-1] else VersionCheck.OLDER
+
+
+@dataclass(frozen=True)
+class Verification:
+    """What `backup verify` and `restore` check, without changing the file."""
+
+    integrity: str  # "ok" or the first problem
+    applied: list[str] | None
+    version_check: VersionCheck
+    ca_keys: int  # software CA keys in the copy
+    ca_keys_opened: int  # opened with the current passphrase
+
+    @property
+    def version(self) -> str | None:
+        return self.applied[-1] if self.applied else None
+
+    def problems(self) -> list[str]:
+        found: list[str] = []
+        if self.integrity != "ok":
+            found.append(f"integrity check failed: {self.integrity}")
+            return found
+        if self.version_check is VersionCheck.NEWER:
+            found.append(
+                f"schema {self.version} is newer than this version of h42-pki: use the version "
+                "that wrote it"
+            )
+        elif self.version_check is VersionCheck.NONE:
+            found.append("no schema version: not an h42-pki database made with migrations")
+        if self.ca_keys_opened < self.ca_keys:
+            found.append(
+                f"the current passphrase opens {self.ca_keys_opened} of the {self.ca_keys} CA "
+                "keys: it is not the passphrase of this backup"
+            )
+        return found
+
+
+def _ca_keys(path: Path) -> list[bytes]:
+    with closing(_read_only(path)) as db:
+        try:
+            rows = db.execute(
+                "SELECT encrypted_key FROM private_key WHERE backend = 'software' "
+                "AND purpose = 'ca'"
+            ).fetchall()
+        except sqlite3.OperationalError:
+            return []
+    return [bytes(row[0]) for row in rows]
+
+
+async def verify_backup(path: Path, keystore: KeyStore, code: list[str]) -> Verification:
+    """Integrity, schema version against ``code``, CA keys opened with ``keystore``."""
+    problem = await asyncio.to_thread(integrity, path)
+    if problem != "ok":
+        return Verification(problem, None, VersionCheck.NONE, 0, 0)
+    applied = await asyncio.to_thread(applied_migrations, path)
+    keys = await asyncio.to_thread(_ca_keys, path)
+    opened = 0
+    for encrypted in keys:
+        try:
+            await keystore.load(encrypted)
+        except InvalidPassphrase:
+            continue
+        opened += 1
+    return Verification("ok", applied, compare_versions(applied, code), len(keys), opened)

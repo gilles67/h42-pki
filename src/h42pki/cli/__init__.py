@@ -11,6 +11,7 @@ from h42pki import __version__
 from h42pki.cli import (
     acme,
     authority,
+    backup,
     certificate,
     crl,
     db,
@@ -45,6 +46,7 @@ app.add_typer(federation.app, name="federation")
 app.add_typer(config_cli.app, name="config")
 app.add_typer(token.app, name="token")
 app.add_typer(db.app, name="db")
+app.add_typer(backup.app, name="backup")
 app.command()(health.healthcheck)
 
 HOSTNAME_REQUIREMENT = (
