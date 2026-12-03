@@ -7,6 +7,7 @@ from h42pki.services.acme.validation import AcmeValidation
 from h42pki.services.crl import CrlService
 from h42pki.services.maintenance import MaintenanceService
 from h42pki.services.parent_check import ParentCheckService
+from h42pki.services.rate_limit import RateLimiter
 from h42pki.services.scep_ra import ScepRaManager
 from h42pki.tasks.periodic import PeriodicTask
 
@@ -79,3 +80,15 @@ def acme_task(validation: AcmeValidation, *, interval: float | None = None) -> P
         await NonceService.purge()
 
     return PeriodicTask("acme", run, interval=interval or ACME_INTERVAL_SECONDS)
+
+
+RATE_LIMIT_PURGE_INTERVAL_SECONDS = 60.0
+
+
+def rate_limit_task(limiter: RateLimiter, *, interval: float | None = None) -> PeriodicTask:
+    """Every minute: idle rate-limit entries and stale memory lockouts dropped (ADR-0021)."""
+
+    async def purge() -> None:
+        limiter.purge()
+
+    return PeriodicTask("ratelimit", purge, interval=interval or RATE_LIMIT_PURGE_INTERVAL_SECONDS)

@@ -108,7 +108,7 @@ def problem(
 
 
 async def _h42_error(request: Request, exc: H42Error) -> Response:
-    return problem(exc.status_code, exc.title, exc.detail, headers=exc.headers)
+    return problem(exc.status_code, exc.title, exc.detail, headers=exc.response_headers())
 
 
 async def _request_validation_error(request: Request, exc: RequestValidationError) -> Response:

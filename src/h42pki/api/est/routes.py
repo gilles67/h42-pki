@@ -45,7 +45,7 @@ log = logging.getLogger(__name__)
 PREFIX = "/.well-known/est"
 BASE64_HEADERS = {"Content-Transfer-Encoding": "base64"}
 # Business statuses kept as they are; 422 (refused by the profile) is 400 in EST.
-KEPT_STATUSES = frozenset({400, 401, 403, 404, 409, 501, 503})
+KEPT_STATUSES = frozenset({400, 401, 403, 404, 409, 429, 501, 503})
 
 _TEXT: dict[str, dict[str, str]] = {"text/plain": {}}
 # Declared so that the OpenAPI shows plain-text errors; 422 is listed only to keep FastAPI from
@@ -55,6 +55,7 @@ EST_RESPONSES: dict[int | str, dict[str, object]] = {
     401: {"description": "Authentication required (Basic or client certificate)", "content": _TEXT},
     403: {"description": "Profile disabled, or request rejected", "content": _TEXT},
     404: {"description": "EST disabled, unknown label or operation", "content": _TEXT},
+    429: {"description": "Too many attempts from this address (Retry-After)", "content": _TEXT},
     422: {"description": "Never sent (EST answers 400)", "content": _TEXT},
     503: {"description": "No active CA", "content": _TEXT},
 }
@@ -83,7 +84,7 @@ def _translate(exc: H42Error) -> EstError:
     if status not in KEPT_STATUSES:
         log.error("EST: unexpected error %s (%s)", type(exc).__name__, exc.detail)
         return EstError(500, "internal error")
-    return EstError(status, exc.detail, dict(exc.headers))
+    return EstError(status, exc.detail, exc.response_headers())
 
 
 async def est_call[T](operation: Callable[[], Awaitable[T]]) -> T:

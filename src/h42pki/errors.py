@@ -19,6 +19,10 @@ class H42Error(Exception):
         super().__init__(detail)
         self.detail = detail
 
+    def response_headers(self) -> dict[str, str]:
+        """Headers of the HTTP answer: the class headers, plus any computed per instance."""
+        return dict(self.headers)
+
 
 class Unauthorized(H42Error):
     """Bearer token missing or not accepted (the message never says why)."""
@@ -98,3 +102,24 @@ class Forbidden(H42Error):
 
     status_code = 403
     title = "Forbidden"
+
+
+class RateLimited(H42Error):
+    """Too many requests for one key (address, account): ``Retry-After`` says when to retry."""
+
+    status_code = 429
+    title = "Too Many Requests"
+
+    def __init__(self, detail: str, retry_after: int) -> None:
+        super().__init__(detail)
+        self.retry_after = retry_after
+
+    def response_headers(self) -> dict[str, str]:
+        return {**self.headers, "Retry-After": str(self.retry_after), "Cache-Control": "no-store"}
+
+
+class PayloadTooLarge(H42Error):
+    """The request body is larger than ``server.max_request_bytes``."""
+
+    status_code = 413
+    title = "Content Too Large"

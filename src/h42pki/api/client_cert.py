@@ -12,13 +12,13 @@ client cannot pretend to be a proxy with ``X-Forwarded-For``.
 
 import base64
 import binascii
-import ipaddress
 import logging
 from collections.abc import Sequence
 
 from cryptography import x509
 from starlette.requests import Request
 
+from h42pki.api.client_ip import peer_is_trusted
 from h42pki.core.hostnames import IPNetwork
 
 log = logging.getLogger(__name__)
@@ -35,16 +35,6 @@ def _from_tls(request: Request) -> x509.Certificate | None:
     if not chain:
         return None
     return x509.load_pem_x509_certificate(str(chain[0]).encode("ascii"))
-
-
-def _peer_is_trusted(request: Request, proxies: Sequence[IPNetwork]) -> bool:
-    if not proxies or request.client is None:
-        return False
-    try:
-        address = ipaddress.ip_address(request.client.host)
-    except ValueError:
-        return False
-    return any(address in network for network in proxies)
 
 
 def parse_client_cert_header(value: str) -> x509.Certificate | None:
@@ -69,7 +59,7 @@ def client_certificate(
     header = request.headers.get(CLIENT_CERT_HEADER)
     if header is None:
         return None
-    if not _peer_is_trusted(request, trusted_proxies):
+    if not peer_is_trusted(request, trusted_proxies):
         log.debug("Client-Cert header ignored: the peer is not a trusted proxy")
         return None
     certificate = parse_client_cert_header(header)

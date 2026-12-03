@@ -52,6 +52,7 @@ from h42pki.tasks.maintenance import (
     expiry_task,
     parent_check_task,
     purge_task,
+    rate_limit_task,
     scep_ra_task,
 )
 from h42pki.tasks.periodic import PeriodicTask, TaskState
@@ -148,6 +149,7 @@ class Launcher:
                 parent_check_task(),
                 scep_ra_task(keystore),
                 acme_task(app.state.acme_validation),
+                rate_limit_task(app.state.rate_limiter),
             ]
         )
         self.status.tasks = {task.name: task.state for task in self._tasks}

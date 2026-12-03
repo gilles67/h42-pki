@@ -19,6 +19,7 @@ from h42pki.keystore import KEY_OPERATIONS_REQUIREMENT
 from h42pki.services.acme.validation import AcmeValidation
 from h42pki.services.ocsp import OcspCache
 from h42pki.services.profiles import ProfileService
+from h42pki.services.rate_limit import RateLimiter
 
 
 def create_app(settings: Settings | None = None, *, manage_database: bool = True) -> FastAPI:
@@ -66,6 +67,8 @@ def create_app(settings: Settings | None = None, *, manage_database: bool = True
     app.state.revocation_listener = app.state.ocsp_cache.invalidate
     # Background validations of ACME challenges (checker replaced by the tests).
     app.state.acme_validation = AcmeValidation()
+    # Rate limits and lockouts of unknown identifiers, in memory (ADR-0021).
+    app.state.rate_limiter = RateLimiter()
     # Public routes only on the HTTP listener, everything on HTTPS (ADR-0012).
     app.add_middleware(ListenerRoutesMiddleware)
     app.include_router(health.router)
