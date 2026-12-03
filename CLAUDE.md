@@ -37,9 +37,11 @@ comptes, `cacerts`, `simpleenroll`, `simplereenroll`, `csrattrs`, `serverkeygen`
 challenges, `GetCACaps`, `GetCACert`, `PKCSReq`, `CertPoll`, renouvellement, `GetCert`, `GetCRL` (phase 5) ; ACME :
 comptes, commandes, http-01, dns-01 et jokers, adresses IP, `finalize`, `revokeCert` (lot 6a), `keyChange`, EAB,
 ARI et `replaces` (lot 6b) ; phase 7, lot 7a (protection) : limitation de débit, limites des entrées, politique
-réseau des validations ACME, jetons et rôles de l'API d'administration. Le code suit la structure en couches cible ;
-ce qui n'existe pas encore est marqué « à venir » au §3.
-**Prochaine étape : phase 7, lot 7b (données : migrations, sauvegarde, nettoyage).** Rappel daté :
+réseau des validations ACME, jetons et rôles de l'API d'administration ; lot 7b (données) : migrations Tortoise
+appliquées au démarrage après une sauvegarde, verrou du serveur, sauvegarde et restauration, changement de
+passphrase, rétention et nettoyage. Le code suit la structure en couches cible ; ce qui n'existe pas encore est marqué
+« à venir » au §3.
+**Prochaine étape : phase 7, lot 7c (finitions).** Rappel daté :
 **15 mars 2029**, `tls_server` à 47 jours au maximum (SC-081v3), **à faire à la main** (`core/profiles.py`).
 
 **Décisions du 2026-11-22, en place depuis la phase 1.1** — à respecter :
@@ -104,6 +106,17 @@ ce qui n'existe pas encore est marqué « à venir » au §3.
   cache **sans nonce** ; `server.max_request_bytes` → `413` sans lire le corps (`api/body_limit.py`) ; validations
   ACME : tout permis par défaut, **boucle locale, réservés et adresses du conteneur toujours refusés**, connexion à
   l'adresse contrôlée (pas de DNS rebinding), refus définitif sans nouvel essai.
+- **Données** (ADR-0023, remplace ADR-0007, 2026-12-03) : **SQLite seule** pour la v1 (toute autre URL refusée) ;
+  migrations **intégrées à Tortoise** (`h42pki.migrations`, `0001_initial` = référence, bases antérieures refusées)
+  appliquées par `services/schema.py` (migration et enregistrement dans **une** transaction) : `serve` et
+  `db upgrade` migrent après une sauvegarde `pre-migration`, les autres commandes ne migrent qu'une base vide, une
+  base plus récente est toujours refusée ; `serve` tient un **`flock`** sur `/data/h42pki.lock`, exigé aussi par
+  `restore`, `passphrase change` et `db upgrade` ; sauvegardes par l'API de SQLite (`0600`, `integrity_check`,
+  jamais la passphrase) dans `/data/backups`, automatiques chaque jour avec rotation (`backup.*`) ; `restore` vérifie
+  intégrité, version et clés avant de remplacer la base (copie `pre-restore`) ; `passphrase change` rechiffre tout ce
+  que liste `services/encrypted_fields.py` dans **une** transaction, vérifié avant le commit ; mauvaise passphrase au
+  démarrage → code 2 ; tâche `cleanup` quotidienne (demandes `expired` après 30 jours, nonces, commandes ACME sans
+  certificat, challenges et EAB usés, audit **illimité par défaut**).
 - **Authentification de l'API d'administration** (ADR-0022, remplace ADR-0008) : jetons `h42adm_…` (SHA-256,
   montrés une fois, expiration facultative, révocables), **créés par la CLI seulement** (`h42pki token …`, aucune
   route de gestion), rôles cumulatifs `read` / `operator` / `admin` ; **toute route `/api` déclare son rôle**
@@ -113,18 +126,21 @@ ce qui n'existe pas encore est marqué « à venir » au §3.
 
 - **Socle** : `config.py` (`Settings`, variables `H42_PKI_*`, `H42_PKI_*_FILE`, secrets de conteneur (Podman ou Docker) dans `/run/secrets`
   ou `H42_PKI_SECRETS_DIR`, contrôle des permissions des fichiers de secrets), `db.py` (config Tortoise), `main.py`
-  (`create_app()` + lifespan `RegisterTortoise` puis synchronisation des profils, `generate_schemas=True` jusqu'à la
-  première release, ADR-0007 ; `manage_database=False` pour le lanceur), `errors.py` (erreurs métier typées, dont 503
+  (`create_app()` + lifespan `RegisterTortoise` puis synchronisation des profils ; schéma par `generate_schemas` en
+  `environment=test` seulement, par les migrations sinon, ADR-0023 ; `manage_database=False` pour le lanceur),
+  `migrations/` (migrations générées par Tortoise, exclues de ruff et mypy), `errors.py` (erreurs métier typées, dont 503
   `NoActiveAuthority`), `logs.py` (format texte ou JSON, niveau à chaud), `heartbeat.py` (battement du lanceur).
 - **`server/`** (lanceur, ADR-0012) : `launcher.py` (`Launcher` : listeners, démarrage différé du HTTPS, rechargement
   à chaud du certificat, redémarrage d'un seul listener, mode « à vide », battement), `protocol.py` (sous-classe de
   `H11Protocol` d'Uvicorn : extensions `h42pki.listener` et `tls`), `tls.py` (extension ASGI `tls`),
-  `ssl_context.py` (`SSLContext`, clé chiffrée via un dossier temporaire privé), `run.py` (base, journaux, signaux).
+  `ssl_context.py` (`SSLContext`, clé chiffrée via un dossier temporaire privé), `run.py` (verrou, base migrée,
+  contrôle de la passphrase, journaux, signaux), `lock.py` (`flock` exclusif du serveur, ADR-0023).
 - **`tasks/`** : `tls_service.py` (renouvellement quotidien du certificat HTTPS, nouvelle tentative le lendemain),
   `periodic.py` (`PeriodicTask` : au démarrage puis à intervalle, état pour `/health`), `maintenance.py` (CRL toutes les
   15 min, validations ACME dues et nonces ACME expirés toutes les 30 s, statut `expired` toutes les heures, purge
   `service_tls` / `scep_ra` et des nonces SCEP, contrôle auprès de
-  la mère et certificat RA SCEP (`scep_ra`) chaque jour, purge des compteurs de limitation (`ratelimit`) chaque minute).
+  la mère et certificat RA SCEP (`scep_ra`) chaque jour, purge des compteurs de limitation (`ratelimit`) chaque minute,
+  sauvegarde automatique due (`backup`) toutes les 15 min, rétention et nettoyage (`cleanup`) chaque jour).
 - **`core/`** (pur, synchrone, testé par `tests/unit/core/test_purity.py`) : `keys.py` (`KeyAlgorithm` RSA/EC/Ed25519,
   génération, PKCS#8 DER chiffré, hachage de signature), `names.py` (`NameAttributes`, `Subject`, `rfc4514`),
   `passwords.py` (scrypt des comptes EST), `challenges.py` (challenges SCEP), `acme/` (`jws.py` JWS et empreintes,
@@ -140,11 +156,12 @@ ce qui n'existe pas encore est marqué « à venir » au §3.
   (requêtes, réponses signées par l'AC, vérification d'une réponse côté fille), `validity.py`, `serial.py`,
   `rate_limit.py` (seau à jetons, blocage), `client_ip.py` (adresse du client derrière un proxy de confiance),
   `networks.py` (politique réseau des validations ACME), `admin_tokens.py` (jetons d'admin et rôles),
-  `errors.py`. `issuance.py` pose aussi le CDP et l'AIA OCSP.
+  `backups.py` (noms et rotation des sauvegardes), `retention.py` (dates de rétention), `errors.py`. `issuance.py` pose aussi le CDP et l'AIA OCSP.
 - **`keystore/`** : `KeyStore` (protocole : `generate`, `load`, `export_encrypted` pour la clé TLS,
   `export_for_enrollment` — **seul export en clair**, EST `serverkeygen` ; `decrypt` et `sign` RSA PKCS#1 v1.5 pour
   la clé du RA SCEP, `seal` / `open` pour le CSR SCEP et les clés EAB, erreurs `KeyOperationFailed`), `SoftwareKeyStore` (seul détenteur de la
-  passphrase), `get_keystore(settings)`, `optional_keystore(settings)`. Seul `keystore` appelle les fonctions de (dé)chiffrement de `core.keys`.
+  passphrase ; `rewrap` / `reseal` vers un autre `SoftwareKeyStore` pour le changement de passphrase),
+  `get_keystore(settings)`, `optional_keystore(settings)`. Seul `keystore` appelle les fonctions de (dé)chiffrement de `core.keys`.
 - **`services/`** : `AuthorityService` (`init_root`, AC locale), `IssuanceService` (`submit` → `auto_approve` ou
   `approve` / `reject` → `_issue`, **seul chemin d'émission**, y compris `issue_service_certificate`), `ProfileService`
   (synchronisation des profils intégrés, lecture, activation), `SettingsService` / `SettingsWatcher` (réglages en
@@ -157,7 +174,10 @@ ce qui n'existe pas encore est marqué « à venir » au §3.
 `accounts` (dont `keyChange`), `orders`, `validation` (`AcmeValidation`, `NetworkChecker`), `revocation`, `eab`
 (`EabService`), `ari`, `limits` (limites ACME), `local_addresses` (adresses du conteneur)), `credentials` (usage
 limité partagé par les challenges SCEP et les clés EAB, blocage après échecs), `rate_limit` (`RateLimiter`, sur
-`app.state.rate_limiter`), `admin_tokens` (`AdminTokenService`). Transactions, audit, crypto via `asyncio.to_thread` ; le
+`app.state.rate_limiter`), `admin_tokens` (`AdminTokenService`), `schema` (état et application des migrations),
+`database` (`prepare_schema` selon le contexte : serveur, `db upgrade`, autre commande), `backup` (copie, liste,
+vérification, sauvegarde périodique et rotation), `restore`, `passphrase` (contrôle au démarrage, changement),
+`encrypted_fields` (liste de ce que protège la passphrase), `cleanup` (rétention). Transactions, audit, crypto via `asyncio.to_thread` ; le
   keystore est passé explicitement et n'est construit que pour les opérations sur une clé (passphrase facultative
   ailleurs, B32).
 - **Modèles** `models/` (un fichier par agrégat : `private_key` (`purpose` `ca|tls|serverkeygen|scep_ra`), `authority`, `profile`,
@@ -185,8 +205,9 @@ limité partagé par les challenges SCEP et les clés EAB, blocage après échec
   `scep challenge create|list|show|disable|enable|unlock|delete`, `acme account list|show|deactivate`,
   `token create|list|show|revoke`,
   `acme eab create|list|show|disable|enable|delete`,
-  `config show|get|set|unset` ; `_runtime.py`
-  ouvre la même base que le serveur et transforme les erreurs en message
+  `config show|get|set|unset`, `db status|upgrade`, `backup [--output]|list|verify`, `restore`,
+  `passphrase change`, `maintenance run` ; `_runtime.py` ouvre la même base que le serveur (schéma vérifié,
+  verrou pour les commandes qui exigent le serveur arrêté) et transforme les erreurs en message
   lisible (code de sortie non nul).
 - **Règles métier** : le seul certificat auto-signé est celui de l'AC racine, créé par `h42pki authority init`
   (ADR-0010) ; tout le reste passe par un profil intégré (lecture seule, ADR-0009) via `IssuanceService`. AIA
@@ -208,7 +229,8 @@ src/h42pki/
   config.py          # Settings (pydantic-settings) : variables H42_PKI_* (liste fermée, ADR-0011), *_FILE, secrets
   logs.py  heartbeat.py
   static/            # fichiers servis tels quels (favicon.ico), inclus dans le paquet, lus par importlib.resources
-  server/            # lanceur maison : launcher, protocol, tls, ssl_context, run — en place (phase 1.1)
+  server/            # lanceur maison : launcher, protocol, tls, ssl_context, run, lock — en place
+  migrations/        # migrations Tortoise générées (0001_initial…), ADR-0023 — en place
   db.py              # configuration Tortoise (tortoise_config(settings))
   errors.py          # erreurs métier typées (NotFound, Conflict, Unprocessable, InvalidRequest)
   core/              # DOMAINE CRYPTO PUR : synchrone, sans I/O, sans ORM, sans FastAPI
@@ -216,6 +238,7 @@ src/h42pki/
     hostnames.py  settings_schema.py  service_tls.py  federation.py  chain.py  validity.py  serial.py
     crl.py  ocsp.py  passwords.py  est.py  challenges.py  cms.py  errors.py     — en place
     rate_limit.py  client_ip.py  networks.py  admin_tokens.py                  — en place
+    backups.py  retention.py                                                   — en place
     acme/  (jws, identifiers, states, ari, errors)                              — en place
   keystore/          # base.py (KeyStore), software.py — en place ; pkcs11.py dans les évolutions futures
   models/            # private_key, authority, profile, certificate, request, audit, setting, federation, crl,
@@ -223,7 +246,8 @@ src/h42pki/
   services/          # authority, issuance, profiles, publication, keys, certificates, settings, tls_service,
                      # federation, federation_client, subordinate, x509_fields, revocation, crl, ocsp,
                      # maintenance, parent_check, est_accounts, est, client_auth, scep_ra,
-                     # scep_challenges, scep, acme/, credentials, rate_limit, admin_tokens — en place
+                     # scep_challenges, scep, acme/, credentials, rate_limit, admin_tokens, schema,
+                     # database, backup, restore, passphrase, encrypted_fields, cleanup — en place
   api/
     problems.py      # handlers application/problem+json (RFC 9457)        — en place
     listener.py  client_cert.py  client_ip.py  body_limit.py  health.py     — en place
@@ -265,7 +289,12 @@ uv run ruff check . && uv run ruff format --check .
 uv run mypy src
 H42_PKI_CA_PASSPHRASE=... H42_PKI_SERVER_HOSTNAME=pki.home42.test H42_PKI_SERVER_ALT_NAMES=localhost,127.0.0.1 \
   uv run h42pki serve --reload            # lanceur de dev : HTTP :8080, HTTPS :8443 dès que l'AC existe
-uv run h42pki healthcheck                 # base + battement du lanceur (code 0 / 1)
+uv run h42pki healthcheck                 # base + battement du lanceur (code 0 / 1), version du schéma
+uv run h42pki db status                   # version du schéma, migrations en attente ; `db upgrade` (sauvegarde puis migrations)
+uv run python -m tortoise -c h42pki.db.TORTOISE_ORM makemigrations   # après un changement de modèle (docs/migrations.md)
+uv run h42pki backup                      # copie cohérente dans data/backups ; `backup list`, `backup verify FICHIER`
+uv run h42pki restore FICHIER             # serveur arrêté ; `passphrase change [--new-passphrase-file F]` de même
+uv run h42pki maintenance run             # statut expired, purge, rétention et nettoyage, maintenant
 uv run h42pki config show                 # réglages en base ; `config set KEY VALUE`, `config unset KEY`
 uv run h42pki --help                      # CLI
 uv run h42pki authority init --name root --common-name "Test Root CA"   # AC racine locale (base data/)
@@ -281,6 +310,7 @@ deploy/est-test.sh                       # ensuite : EST (curl, openssl ; ESTCLI
 deploy/scep-test.sh                      # puis : SCEP avec sscep (image construite depuis deploy/sscep/)
 deploy/acme-test.sh                      # puis : ACME avec lego et certbot (http-01, dns-01, joker, IP, révocation)
 deploy/revocation-test.sh                # puis : CRL et OCSP vérifiés par openssl, émettrice révoquée
+deploy/data-test.sh                      # autonome : sauvegarde, restauration, changement de passphrase (Podman)
 ```
 
 Avant de déclarer une tâche terminée : `ruff check`, `ruff format --check`, `mypy src` et `pytest` passent.
@@ -306,13 +336,16 @@ Avant de déclarer une tâche terminée : `ruff check`, `ruff format --check`, `
 - **Protocoles d'enrôlement désactivés par défaut** (ADR-0018) : EST, puis SCEP et ACME, s'activent explicitement sur
   chaque AC par un réglage `hot` faux par défaut (`est.enabled`, `scep.enabled`, `acme.enabled`) ; désactivé → `404`
   sur **toutes** les routes du protocole. Les scripts de `deploy/` et les tests l'activent eux-mêmes.
-- **Schéma de base** : aucune migration avant la première release (ADR-0007). Les modèles peuvent changer
-  librement, sans code de compatibilité ; après un changement, supprimer `data/h42pki.sqlite3*`.
+- **Schéma de base** (ADR-0023) : tout changement de modèle ⇒ une migration générée par
+  `python -m tortoise -c h42pki.db.TORTOISE_ORM makemigrations`, relue et commitée (`docs/migrations.md`) ; le test
+  « aucun changement de modèle sans migration » le vérifie. Jamais de `;` dans une docstring de modèle ni dans un
+  littéral `RunSQL` (B65) ; ne jamais modifier une migration publiée.
 - **Dates** : toujours `datetime.now(timezone.utc)` (aware). `datetime.utcnow()` est interdit.
 - **Opérations crypto coûteuses** (génération RSA, signature en masse) : `await asyncio.to_thread(...)`
   depuis le code async, pour ne pas bloquer la boucle.
 - Références entre tables : `ForeignKeyField` / `OneToOneField`, jamais de `UUIDField` "manuel" (B14, corrigé au lot 3).
-  Pas de cycle de FK : `generate_schemas` de Tortoise le refuse (B27).
+  Pas de cycle de FK : `generate_schemas` de Tortoise le refuse et ses migrations perdent une colonne en silence
+  (B27) ; un test refuse tout cycle entre modèles.
 - Erreurs métier : exceptions typées dans `h42pki/errors.py`, traduites en HTTP par des handlers
   (format `application/problem+json`, RFC 9457 ; ACME impose son propre format de problème).
 - Pas de logique dans les routes : une route valide l'entrée, appelle un service, formate la sortie.
@@ -369,13 +402,19 @@ Avant de déclarer une tâche terminée : `ruff check`, `ruff format --check`, `
     conteneur lui-même, et se connecte à l'adresse qu'elle a contrôlée.
 15. Une route `/api` déclare son rôle (`read`, `operator`, `admin`) ; ce qui touche un certificat d'AC exige
     `admin` (ADR-0022).
+16. Toute donnée chiffrée ou scellée par la passphrase est listée dans `services/encrypted_fields.py` (sinon le
+    changement de passphrase l'oublierait ; un test le vérifie). Une sauvegarde ne contient jamais la passphrase ;
+    `restore` et `passphrase change` exigent le serveur arrêté (verrou, ADR-0023).
 
 ## 7. Tests
 
 Stratégie complète : `docs/testing.md`. L'essentiel :
 
 - `pytest` + `pytest-asyncio` (mode `auto`), `httpx.AsyncClient` + `ASGITransport` pour l'API.
-- Base Tortoise **en mémoire** (`sqlite://:memory:`) réinitialisée par test via fixture dans `tests/conftest.py`.
+- Base Tortoise **en mémoire** (`sqlite://:memory:`) réinitialisée par test via fixture dans `tests/conftest.py`,
+  schéma par `generate_schemas` (rapide) ; la CLI, le serveur en sous-processus et l'interop passent par les
+  migrations, et `tests/integration/test_migrations.py` garantit que les deux donnent le même schéma (ADR-0023).
+  Une base de CLI préparée par un test se migre avec `apply_migrations()`, jamais `generate_schemas`.
 - API d'admin : la fixture `client` porte un jeton `admin` (acteur d'audit `TEST_ACTOR` = `token:test-admin`) ;
   `anon_client` n'en a pas ; `client_with_role(Role.READ)` crée un client d'un autre rôle (ADR-0022).
 - Clés de test : générées **une fois par session** (fixtures `scope="session"`), RSA 2048 / EC P-256.
@@ -406,6 +445,8 @@ Stratégie complète : `docs/testing.md`. L'essentiel :
 - `docs/etat-des-lieux.md` — analyse du code existant, bogues connus
 - `docs/roadmap.md` — phases de développement et critères d'acceptation
 - `docs/testing.md` — stratégie de test
+- `docs/runbook.md` — exploitation : installation, mise à jour, sauvegarde, restauration, passphrase, incidents
+- `docs/migrations.md` — écrire une migration (contributeurs)
 - `docs/protocols/` — `federation.md`, `crl.md`, `ocsp.md`, `est.md`, `scep.md`, `acme.md`
 - `docs/adr/` — décisions d'architecture
 - `docs/spikes/` — comptes rendus d'expériences (ex. lanceur HTTP/HTTPS et certificat client)

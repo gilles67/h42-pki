@@ -8,7 +8,7 @@
 | [0004](0004-abstraction-keystore.md) | Toute signature passe par un keystore abstrait (préparation PKCS#11) | proposé |
 | [0005](0005-tls-par-reverse-proxy.md) | TLS et mTLS terminés par un reverse-proxy | **remplacé** par 0012 |
 | [0006](0006-snake-case-json.md) | snake_case pour les champs JSON de l'API et de la configuration | accepté |
-| [0007](0007-pas-de-migration-avant-release.md) | Pas de migration de base avant la première release | accepté |
+| [0007](0007-pas-de-migration-avant-release.md) | Pas de migration de base avant la première release | **remplacé** par 0023 |
 | [0008](0008-api-admin-sans-authentification.md) | API d'administration sans authentification jusqu'à la première release | **remplacé** par 0022 |
 | [0009](0009-profils-integres-lecture-seule.md) | Profils intégrés en lecture seule, approbation par profil (complété : activation des profils) | accepté |
 | [0010](0010-seul-auto-signe-racine.md) | Le seul certificat auto-signé est celui de l'AC racine | accepté |
@@ -24,5 +24,6 @@
 | [0020](0020-acme.md) | ACME : répertoire par profil, comptes ouverts, http-01 et dns-01, mode lab | accepté |
 | [0021](0021-limitation-de-debit-et-limites-des-entrees.md) | Limitation de débit, limites des entrées et validations ACME sortantes | accepté |
 | [0022](0022-authentification-api-admin.md) | Authentification de l'API d'administration par jetons et rôles (remplace 0008) | accepté |
+| [0023](0023-migrations-et-cycle-de-vie-des-donnees.md) | Migrations, sauvegarde et restauration, passphrase, rétention (remplace 0007) | accepté |
 
 Nouvelle décision : copier `0000-template.md`, numéro suivant, mettre à jour ce tableau.

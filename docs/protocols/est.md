@@ -63,7 +63,8 @@ les réponses portent `Content-Transfer-Encoding: base64`, en lignes de 76 carac
 - Profil en approbation manuelle → `202` + `Retry-After: est.retry_after_seconds` (60). Le client **renvoie la même
   requête** : la demande est retrouvée par (identité, SHA-256 du CSR, opération), sans en créer d'autre :
   `pending` → `202` ; `issued` → `200` avec le même certificat (une nouvelle demande s'il a été révoqué ou a expiré) ;
-  `rejected` → `403` « the request was rejected: <motif> » ; `failed` → `503`.
+  `rejected` → `403` « the request was rejected: <motif> » ; `expired` (sans décision après
+  `issuance.pending_expiry_days`, ADR-0023) → `403` « the request expired without a decision » ; `failed` → `503`.
 - Audit `est.enroll`, `est.reenroll`, `est.serverkeygen` (identité, profil, demande, SHA-256 du CSR), en plus de
   `request.*` et `certificate.issue`.
 

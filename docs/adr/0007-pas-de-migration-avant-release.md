@@ -1,6 +1,10 @@
 # ADR-0007 — Pas de migration de base avant la première release
 
-- **Statut** : accepté
+> **Remplacée par l'ADR-0023** (phase 7, lot 7b) : le schéma est créé et mis à jour par les migrations de Tortoise
+> (`h42pki.migrations`) ; `generate_schemas` est réservé aux tests dans le processus. Le texte ci-dessous est conservé
+> pour l'historique ; sa dernière consigne ne s'applique plus.
+
+- **Statut** : **remplacé** par [ADR-0023](0023-migrations-et-cycle-de-vie-des-donnees.md) le 2026-12-03
 - **Date** : 2026-11-21
 
 ## Contexte

@@ -28,6 +28,10 @@ The script:
 3. issues a `tls_server` certificate with the issuing CA;
 4. runs `openssl verify -CAfile root.pem -untrusted chain.pem leaf.pem`.
 
+Volumes of a run made before phase 7b hold a database created without migrations: the containers refuse it
+(`created before migrations`), run `bootstrap.sh --fresh` ([ADR-0023](../docs/adr/0023-migrations-et-cycle-de-vie-des-donnees.md)).
+Each container backs up its database once a day in `/data/backups` (operations: [`docs/runbook.md`](../docs/runbook.md)).
+
 Every CA is created with `--crl --ocsp` and a public base URL `http://<service>.pki.test:8080`
 ([ADR-0017](../docs/adr/0017-revocation.md)); `compose.yaml` gives each container that name as a network alias, so
 that a child reaches the OCSP of its parent.
@@ -179,6 +183,11 @@ the parent.
 
 - `smoke-test.sh`: builds the image and checks one container alone (health, HTTPS, idle mode). Podman by default,
   `CONTAINER_ENGINE=docker` for Docker.
+- `data-test.sh`: builds the image and runs the data scenario on one container of its own (free ports, its own
+  volume, ADR-0023): backup while serving, `restore` refused while the server runs, then restore and
+  `passphrase change` in one-off containers, restart with the new passphrase (OCSP `unknown` for a certificate
+  issued after the backup), the old passphrase refused (exit 2), no passphrase in logs, audit or backups.
+  Operations: [`docs/runbook.md`](../docs/runbook.md).
 - `engine.sh`: choice of the engine, and the helpers for admin tokens (`admin_header`, `AUDIT_HAS_SECRET`), sourced
   by the scripts.
 

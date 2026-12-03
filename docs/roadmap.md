@@ -284,14 +284,24 @@ Objectif : une version déployable avec des données à conserver. Trois lots, d
   CLI ; `deploy/acme-test.sh` vérifie un défi refusé par `acme.validation_denied_networks` et une commande refusée
   par `acme.new_orders_per_hour`.
 
-### Lot 7b — Données
+### Lot 7b — Données ✅ (2026-12-03)
 
-- Migrations de base (ADR-0007) : choix de l'outil, migration initiale, `generate_schemas` réservé aux tests, test de
-  migration en CI.
-- Sauvegarde et restauration, avec runbook ; changement de passphrase.
-- Base de production : SQLite seule pour la v1 (**à confirmer**, décision ouverte n° 3).
-- Nettoyage automatique : nonces, commandes ACME expirées, demandes abandonnées, identifiants expirés, durée de
-  conservation de l'audit.
+- **Migrations** (ADR-0023, remplace ADR-0007) : système intégré à Tortoise 1.1, `0001_initial` comme référence,
+  appliquées au démarrage de `h42pki serve` après une sauvegarde `pre-migration` (chaque migration et son
+  enregistrement dans une transaction), base plus récente refusée ; `h42pki db status|upgrade` ; version du schéma
+  dans `/health` ; `generate_schemas` réservé aux tests dans le processus, avec les tests « aucun changement de
+  modèle sans migration » et « schéma migré = schéma des modèles ».
+- **SQLite seule pour la v1** : toute autre URL refusée, `database.pool_size` retiré (décision ouverte n° 3
+  tranchée).
+- **Verrou** `flock` du serveur ; `restore`, `passphrase change` et `db upgrade` exigent le serveur arrêté.
+- **Sauvegarde et restauration** : `h42pki backup|backup list|backup verify`, sauvegardes automatiques avec rotation
+  (`backup.*`), `h42pki restore` vérifiée (intégrité, version, clés) avec copie `pre-restore`.
+- **Changement de passphrase** : `h42pki passphrase change`, liste centrale des données chiffrées, une transaction
+  vérifiée avant le commit ; mauvaise passphrase au démarrage → code 2 (B66).
+- **Nettoyage** : tâche `cleanup` quotidienne et `h42pki maintenance run` (demandes `expired` après 30 jours,
+  nonces, commandes ACME sans certificat, challenges et EAB usés, audit illimité par défaut).
+- Fait : ADR-0023, `docs/runbook.md`, `docs/migrations.md`, `deploy/data-test.sh` ; B22 fermé, B27 mis à jour ;
+  nouveaux bogues relevés : B65, B66 (corrigé), B67, B68.
 
 ### Lot 7c — Finitions
 
@@ -315,7 +325,7 @@ Non planifiées, sans ordre :
   répondeur OCSP délégué si la clé de l'AC passe sur PKCS#11 (ADR-0017).
 - PostgreSQL validé en CI ; `/metrics` Prometheus ; logs JSON structurés.
 - Rollover de clé d'AC (`GetNextCACert` de SCEP, coexistence des générations, RA de chaque génération).
-- Runbook d'exploitation complet : perte de passphrase, compromission de clé.
+- Runbook d'exploitation : compléments au-delà de `docs/runbook.md` (lot 7b) selon les retours d'exploitation.
 - Déploiement par **Quadlet** (unités systemd de Podman).
 - Défi ACME **tls-alpn-01**.
 - **Interface web** d'administration (décision ouverte n° 5).
@@ -327,12 +337,14 @@ Non planifiées, sans ordre :
 1. ~~Publication CRL/certificat d'une racine arrêtée~~ → une AC avec CRL ou OCSP ne tourne pas à vide ; une racine
    hors ligne se crée sans révocation (ADR-0017, 2026-11-26).
 2. ~~Nom du paquet Python~~ → `h42pki` (adopté au lot 1).
-3. Base de production visée : SQLite suffit-elle, ou PostgreSQL dès la phase 1 ?
+3. ~~Base de production visée~~ → **SQLite seule pour la première release** ; PostgreSQL dans les évolutions
+   futures (ADR-0023, 2026-12-03).
 4. ~~Approbation des AC filles~~ → choisie par invitation, manuelle par défaut (ADR-0015, 2026-11-25).
 5. Interface web d'administration : hors périmètre v1, mais **prévue** : `GET /health` et `GET /api/v1/config`
    sont pensés pour elle (2026-11-22).
 6. ~~Casse des champs JSON~~ → **snake_case** (ADR-0006, 2026-11-21).
-7. ~~Migrations~~ → aucune avant la première release (ADR-0007, 2026-11-21).
+7. ~~Migrations~~ → aucune avant la première release (ADR-0007, 2026-11-21), puis migrations intégrées à Tortoise
+   au lot 7b (ADR-0023, 2026-12-03).
 8. ~~Authentification de l'API admin~~ → aucune avant la première release (ADR-0008, 2026-11-21), puis jetons
    Bearer et rôles cumulatifs au lot 7a (ADR-0022, 2026-12-03).
 9. ~~Fichier de configuration~~ → configuration en base, liste fermée de variables d'environnement (ADR-0011,

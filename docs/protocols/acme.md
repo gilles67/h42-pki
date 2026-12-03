@@ -68,7 +68,7 @@ stateDiagram-v2
         pending --> invalid: une authz invalid / expiration
         ready --> processing: finalize
         processing --> valid: certificat émis
-        processing --> invalid: demande rejetée ou en échec
+        processing --> invalid: demande rejetée, en échec ou expirée (ADR-0023)
     }
 ```
 

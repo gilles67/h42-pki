@@ -183,6 +183,19 @@ The admin API can be exposed beyond `127.0.0.1`; an internal network, HTTPS end 
 role (and an expiry) remain recommended. Public endpoints are rate limited and request bodies are bounded
 ([ADR-0021](docs/adr/0021-limitation-de-debit-et-limites-des-entrees.md)).
 
+**Data** ([ADR-0023](docs/adr/0023-migrations-et-cycle-de-vie-des-donnees.md), operations in
+[`docs/runbook.md`](docs/runbook.md), in French):
+
+- A new version migrates the database at start-up, after a backup in `/data/backups/pre-migration-…`;
+  `h42pki db status` tells where the database stands. A database created before migrations existed (before phase 7b)
+  is refused: create it again.
+- `podman exec h42pki h42pki backup` makes a consistent copy while serving; the server also makes one a day
+  (`backup.*` settings, 7 kept). **The passphrase is not in a backup: keep it somewhere else.**
+- `h42pki restore FILE` and `h42pki passphrase change` need the server stopped: run them in a one-off container on
+  the same volume, `podman run --rm -v h42pki-data:/data … h42pki restore /data/backups/FILE`.
+- Requests left without a decision expire after 30 days; old ACME orders, used SCEP challenges and EAB keys are
+  deleted after a while; the audit log is kept forever unless `audit.retention_days` is set.
+
 ### Hierarchy
 
 A container becomes the child of another one with a **single-use invitation**: the child pins the fingerprint of the
@@ -259,7 +272,7 @@ A fixed list of environment variables, read at start-up; each secret can also be
 | `H42_PKI_CA_PASSPHRASE` | *(required by the server)* | Passphrase that encrypts the private keys |
 | `H42_PKI_SERVER_HOSTNAME` | *(required by the server)* | FQDN of the service: CN and first SAN of its HTTPS certificate |
 | `H42_PKI_SERVER_ALT_NAMES` | empty | Extra DNS names / IP addresses for the HTTPS certificate, comma-separated |
-| `H42_PKI_DATABASE_URL` | `sqlite://data/h42pki.sqlite3` (`sqlite:///data/…` in the image) | Tortoise database URL |
+| `H42_PKI_DATABASE_URL` | `sqlite://data/h42pki.sqlite3` (`sqlite:///data/…` in the image) | SQLite database (the only database of the first release) |
 | `H42_PKI_ENVIRONMENT` | `production` | `dev`, `test` or `production` |
 | `H42_PKI_BIND_ADDRESS` | `127.0.0.1` (`0.0.0.0` in the image) | Listen address |
 | `H42_PKI_HTTP_ENABLED` / `H42_PKI_HTTP_PORT` | `true` / `8080` | HTTP listener (public routes only) |
@@ -286,6 +299,7 @@ uv run h42pki config unset server.tls_min_version
 | `make test` | pytest (interop tests excluded) |
 | `make check` | lint + typecheck + test |
 | `make run` | dev server with auto-reload (`h42pki serve --reload`) |
+| `uv run python -m tortoise -c h42pki.db.TORTOISE_ORM makemigrations` | new migration after a model change ([`docs/migrations.md`](docs/migrations.md)) |
 
 CI (GitHub Actions) runs lint and type checking on Python 3.13, tests on Python 3.13 and 3.14.
 
@@ -301,9 +315,9 @@ CI (GitHub Actions) runs lint and type checking on Python 3.13, tests on Python 
 | 4 | EST enrolment (RFC 7030): accounts, simpleenroll, simplereenroll, csrattrs, serverkeygen; disabled by default | ✅ done |
 | 5 | SCEP enrolment (RFC 8894): dedicated RA, generated challenges, polling, renewal; disabled by default | ✅ done |
 | 6 | ACME (RFC 8555): accounts, orders, http-01, dns-01 and wildcards, IP addresses, revocation, keyChange, external account binding, renewal information (RFC 9773); disabled by default | ✅ done |
-| 7 | Hardening: PKCS#11 (smart card / HSM), PostgreSQL, metrics, CA key rollover, operations runbook | ⏳ |
+| 7 | First release: rate limits and admin API tokens (7a ✅), migrations, backups, restore, passphrase change and cleanup (7b ✅), finishing touches (7c) | ⏳ |
 
-**First release** requires, on top of the phases above: database migrations and admin API authentication.
+Later: PKCS#11 (smart card / HSM), PostgreSQL, metrics, CA key rollover.
 
 Details: [`docs/roadmap.md`](docs/roadmap.md).
 
@@ -314,6 +328,8 @@ The design documentation is in French, in [`docs/`](docs/):
 - [`ARCHITECTURE.md`](docs/ARCHITECTURE.md): overall design, components, data model, deployment
 - [`protocols/`](docs/protocols/): federation, CRL, OCSP, EST, SCEP, ACME
 - [`adr/`](docs/adr/): architecture decision records
+- [`runbook.md`](docs/runbook.md): operations (install, upgrade, backup, restore, passphrase, incidents)
+- [`migrations.md`](docs/migrations.md): writing a database migration (contributors)
 - [`testing.md`](docs/testing.md), [`etat-des-lieux.md`](docs/etat-des-lieux.md) (review of the existing code)
 - [`spikes/`](docs/spikes/): experiment reports (built-in HTTP/HTTPS launcher and client certificates)
 

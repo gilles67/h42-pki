@@ -305,3 +305,28 @@ def test_cli_refuses_a_database_created_before_migrations(
 
     assert result.exit_code == 1
     assert "created before migrations" in plain(result) and "Traceback" not in plain(result)
+
+
+async def test_data_migration_is_part_of_the_transaction(
+    database: Path, fake_migrations: Path
+) -> None:
+    """RunPython (docs/migrations.md): its writes are rolled back with the rest of the migration."""
+    await apply_migrations(FAKE_MIGRATIONS)
+    await AuditLog.record(actor="t", action="before", object_type="t", object_id="1")
+    (fake_migrations / "0002_second.py").write_text(
+        "from tortoise import migrations\n"
+        "from tortoise.migrations import operations as ops\n\n"
+        "async def rename(apps, schema_editor):\n"
+        "    AuditLog = apps.get_model('models', 'AuditLog')\n"
+        "    await AuditLog.filter(action='before').update(action='after')\n\n"
+        "class Migration(migrations.Migration):\n"
+        "    dependencies = [('models', '0001_initial')]\n"
+        "    operations = [ops.RunPython(rename), ops.RunSQL('SELECT * FROM nowhere')]\n",
+        "utf-8",
+    )
+
+    with pytest.raises(Exception, match="nowhere"):
+        await apply_migrations(FAKE_MIGRATIONS)
+
+    assert await AuditLog.filter(action="before").count() == 1
+    assert (await schema_status(FAKE_MIGRATIONS)).pending == ("0002_second",)

@@ -32,9 +32,10 @@ markers = ["interop: requires external tools / a container engine", "slow: long-
 ## 3. Fixtures de base (`tests/conftest.py`)
 
 - `settings` : `Settings` de test (passphrase fixe, `environment = "test"`, URLs `http://testserver`).
-- `db` (function scope) : `Tortoise.init(db_url="sqlite://:memory:", modules=…)` + `generate_schemas()`, fermeture
-  après le test. **À vérifier** : utilitaires de test fournis par Tortoise 1.x (`tortoise.contrib.test`) — les utiliser
-  s'ils sont compatibles avec pytest-asyncio.
+- Base : `sqlite://:memory:` ouverte par le lifespan de l'application (`create_app`), schéma par
+  `generate_schemas()` parce que `environment = "test"` (10 ms, contre 150 à 280 ms par base migrée), fermée après le
+  test. La CLI (y compris dans les tests), le serveur en sous-processus et l'interop passent par les **migrations**
+  (ADR-0023) ; un test qui prépare une base pour la CLI la migre avec `apply_migrations()`.
 - Clés `scope="session"` : `rsa2048_key`, `ec_p256_key`, `ec_p384_key`, `ed25519_key`.
 - Fabriques : `root_ca` (AC racine active), `issuing_ca` (fille signée par `root_ca`), `make_csr(**subject, sans=…)`,
   `issued_cert(profile=…)`, `revoked_cert(reason=…)`.
@@ -131,6 +132,39 @@ intégration `test_revocation.py`, `test_cli_revocation.py`, `test_revocation_op
 certificat client en TLS). Le certificat client d'un proxy de confiance se simule par l'en-tête `Client-Cert` avec
 `H42_PKI_TRUSTED_PROXIES` couvrant le client de test. Non-régression : B45, B55.
 
+## 4 sexies. Données (lot 7b, ADR-0023)
+
+- `test_migrations.py` :
+  - **aucun changement de modèle sans migration** (autodétecteur de Tortoise : rien à générer) ;
+  - **schéma migré = schéma des modèles** (tables, colonnes, clés étrangères, index, SQL sans commentaires) ;
+  - aucun cycle de clés étrangères (B27) ;
+  - état d'une base vide, à jour, plus récente, créée avant les migrations ;
+  - migration en attente appliquée après une sauvegarde `pre-migration`, migration (ou `RunPython`) qui échoue
+    annulée, avec le chemin de la sauvegarde dans le message ; refus d'une base en retard par une commande ordinaire ;
+  - les migrations en attente viennent d'un paquet de migrations de test (`fake_migrations`) : la vraie
+    `0001_initial` plus une `0002` écrite par le test ;
+  - pas de compatibilité avec une base créée avant les migrations.
+- `test_cli_db.py` (`db status|upgrade`), `server/test_lock.py` :
+  - verrou exclusif ; `serve` en sous-processus refuse un second serveur (code 2) ;
+  - `db upgrade` refusé tant que le serveur tourne ;
+  - démarrage avec une mauvaise passphrase : code 2, sans battement (B66).
+- `test_backup.py` :
+  - copie pendant des écritures concurrentes, intègre et autonome, modes `0700` / `0600` ;
+  - `backup`, `list`, `verify` (bonne et mauvaise passphrase, schéma plus récent, fichier endommagé) ;
+  - sauvegarde automatique seulement quand elle est due, rotation qui épargne les sauvegardes manuelles et
+    `pre-*` ;
+  - `restore` : données remises, copie `pre-restore`, refus avec le verrou pris, avec une autre passphrase, avec un
+    schéma plus récent ; restauration par-dessus une base endommagée ; `-wal` / `-shm` de l'ancienne base supprimés.
+- `test_passphrase.py` :
+  - tout champ binaire ou au nom de secret est classé (chiffré ou non) ;
+  - les six catégories (clé d'AC, clé TLS, clé du RA SCEP, clé EST générée, EAB, CSR SCEP) s'ouvrent avec la
+    nouvelle passphrase et plus avec l'ancienne ;
+  - une panne au milieu ou une mauvaise passphrase courante ne change rien ;
+  - règles de la nouvelle passphrase ; CLI par fichier et par saisie ; refus avec le verrou pris.
+- `test_cleanup.py` : chaque règle de rétention, ce qui doit être gardé, et une demande `expired` dans chaque
+  protocole (EST, SCEP, ACME, fédération, approbation → `409`).
+- Interop : `deploy/data-test.sh`, autonome (ports libres, son propre volume), lancé par `test_compose.py`.
+
 ## 5. Interopérabilité (`-m interop`)
 
 Outils de l'hôte (`openssl`, `curl`, `bash`) et moteur de conteneurs (Podman par défaut, ADR-0016) ; pas de conteneur
@@ -142,7 +176,8 @@ Outils de l'hôte (`openssl`, `curl`, `bash`) et moteur de conteneurs (Podman pa
 - `tests/interop/test_compose.py` : `deploy/bootstrap.sh` (hiérarchie `root`, `intermediate`, `issuing` de
   `deploy/compose.yaml`, toutes avec `--crl --ocsp`), `deploy/est-test.sh` (avec `estclient` si `ESTCLIENT` est
   défini), `deploy/scep-test.sh` (`sscep` construit depuis ses sources par `deploy/sscep/Containerfile`),
-  `deploy/acme-test.sh` (lego, certbot, pebble-challtestsrv en conteneurs) puis `deploy/revocation-test.sh`.
+  `deploy/acme-test.sh` (lego, certbot, pebble-challtestsrv en conteneurs) puis `deploy/revocation-test.sh` ;
+  `deploy/data-test.sh` à part, sur son propre conteneur (sauvegarde, restauration, changement de passphrase).
 - Client ACME des tests d'intégration : `tests/acme_client.py` et `tests/acme_jws.py` (sur `cryptography`) ; le
   validateur réseau est remplacé par `app.state.acme_validation.checker` ; http-01 et dns-01 réels sont testés contre
   un serveur HTTP et un serveur DNS locaux.
@@ -157,6 +192,7 @@ Outils de l'hôte (`openssl`, `curl`, `bash`) et moteur de conteneurs (Podman pa
 | SCEP : `getcaps`, `getca`, `enroll` (challenge à usage unique puis refusé, réutilisable), `PENDING` → `SUCCESS` par interrogation, renouvellement, `getcert`, `getcrl` | `sscep` 0.10.0 | ✅ phase 5 |
 | ACME : http-01 (lego, certbot), dns-01 avec joker, adresse IP, approbation manuelle, `revokeCert` puis OCSP | lego 5.8.1, certbot 5.10.0, pebble-challtestsrv 2.8.0, `openssl ocsp` | ✅ phase 6 (6a) |
 | ACME lot 6b : ARI (renouvellement d'un certificat révoqué, `replaces`), `keyChange`, EAB avec `acme.require_eab` | lego 5.8.1 (`run`, `accounts keyrollover`, `--eab`), certbot 5.10.0 (`--eab-kid`) | ✅ phase 6 (6b) |
+| Données : sauvegarde pendant le service, `restore` refusé serveur en marche (verrou entre conteneurs), restauration et changement de passphrase serveur arrêté, OCSP `unknown` pour un certificat postérieur à la sauvegarde, ancienne passphrase refusée | Podman, `openssl ocsp`, `curl` | ✅ lot 7b |
 
 ## 6. Couverture et qualité
 

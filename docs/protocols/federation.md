@@ -61,6 +61,8 @@ comme un échec d'authentification de l'adresse du client : au-delà de `server.
 (ADR-0021).
 
 `status` d'une inscription : `pending`, `issued`, `rejected`, `failed` (émission impossible après approbation).
+Une demande restée sans décision `issuance.pending_expiry_days` jours devient `expired` sur la mère (ADR-0023) ; la
+fille la reçoit comme `rejected`, avec le motif `expired: no decision within N days`.
 Les décisions passent par `/api/v1/requests/{id}/approve|reject` ; une demande expose `invitation_id` et `child_name`.
 `parent_url` est indicative : le port publié par le moteur de conteneurs peut différer.
 Raisons de révocation : `unspecified`, `key_compromise`, `ca_compromise`, `affiliation_changed`, `superseded`,

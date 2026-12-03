@@ -59,7 +59,8 @@ autre destinataire, clé de contenu ou contenu indéchiffrable → le **même** 
   actif, non expiré et non épuisé. Inconnu, désactivé, expiré, épuisé → `FAILURE / badRequest`. Un challenge vaut pour
   tout profil non désactivé ; à usage limité, il est consommé à l'acceptation de la demande.
 - Profil en approbation manuelle → `PENDING` ; le client interroge par `CertPoll` : `PENDING`, puis `SUCCESS` après
-  `h42pki request approve`, `FAILURE / badRequest` après `request reject`. Transaction inconnue → `badCertId`.
+  `h42pki request approve`, `FAILURE / badRequest` après `request reject` ou quand la demande a expiré sans
+  décision (`issuance.pending_expiry_days`, ADR-0023). Transaction inconnue → `badCertId`.
 - **Renouvellement** : `RenewalReq`, ou `PKCSReq` **sans challenge** signé par un certificat non auto-signé (forme
   de `sscep`) : le signataire est un certificat émis directement par cette AC, valide (`badTime` sinon), non révoqué ;
   même sujet ; profil de ce certificat ; pas de challenge.

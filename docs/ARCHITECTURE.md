@@ -86,7 +86,7 @@ flowchart LR
         CMS[cms / pkcs7]
       end
       KS["Keystore<br/>(software / pkcs11)"]
-      DB[("Tortoise ORM<br/>SQLite / PostgreSQL<br/>données + configuration")]
+      DB[("Tortoise ORM<br/>SQLite (v1)<br/>données + configuration")]
       TSK["Tâches périodiques<br/>certificat HTTPS, CRL, purge, expirations"]
     end
     LHTTP --> API
@@ -107,7 +107,7 @@ flowchart LR
 | `core/` | Construction/vérification d'objets X.509, CRL, OCSP, CMS | Pur, synchrone, testable sans DB ni réseau (vérifié par `tests/unit/core/test_purity.py`) ; ses fonctions de clés (`core/keys.py`) ne sont appelées que par `keystore` |
 | `keystore/` | Détention des clés privées, opérations de signature/déchiffrement | Seul composant qui détient la passphrase et (dé)chiffre une clé ; en v1 il remet l'objet `cryptography` au service, qui le passe aux builders de `core` (ADR-0004, cf. §8.1) |
 | `models/` | Persistance Tortoise | Aucun import de `api` |
-| `tasks/` | Tâches planifiées, lancées par le lanceur : renouvellement du certificat HTTPS (`tls_service.py`, ADR-0013) ; `periodic.py` et `maintenance.py` (ADR-0017) : CRL (15 min), statut `expired` (1 h), purge des clés `service_tls` remplacées (1 jour), contrôle du statut auprès de la mère (1 jour) | Idempotentes ; continuent en mode « à vide » (aucun listener) ; état exposé par `/health` |
+| `tasks/` | Tâches planifiées, lancées par le lanceur : renouvellement du certificat HTTPS (`tls_service.py`, ADR-0013) ; `periodic.py` et `maintenance.py` (ADR-0017) : CRL (15 min), statut `expired` (1 h), purge des clés `service_tls` remplacées (1 jour), contrôle du statut auprès de la mère (1 jour) ; depuis le lot 7b (ADR-0023) sauvegarde automatique due (vérifiée toutes les 15 min) et rotation, rétention et nettoyage `cleanup` (1 jour) | Idempotentes ; continuent en mode « à vide » (aucun listener) ; état exposé par `/health` |
 
 ## 3. Modes de fonctionnement d'un conteneur
 
@@ -193,11 +193,12 @@ erDiagram
 
 Toutes les tables ont `id` (UUID), `created_at`, `updated_at` (UTC aware).
 
-> **État d'implémentation (phase 7, lot 7a).** Les tables `PrivateKey`, `Authority`, `Profile`, `Certificate`,
+> **État d'implémentation (phase 7, lot 7b).** Les tables `PrivateKey`, `Authority`, `Profile`, `Certificate`,
 > `CertificateRequest`, `FederationInvitation`, `Crl`, `EnrollmentCredential`, `ScepTransaction`, `ScepNonce`,
 > `AcmeNonce`, `AcmeAccount`, `AcmeOrder`, `AcmeAuthorization`, `AcmeChallenge`, `AdminToken`, `AuditLog`, `Setting`
-> et `SettingsRevision` existent (`src/h42pki/models/`). Les champs marqués *(plus tard)* ne sont pas encore
-> implémentés.
+> et `SettingsRevision` existent (`src/h42pki/models/`), créées et mises à jour par les migrations
+> (`src/h42pki/migrations/`, table `tortoise_migrations`, ADR-0023). Les champs marqués *(plus tard)* ne sont pas
+> encore implémentés.
 > Les clés étrangères pointent toujours « vers le bas » (Certificate → Authority / PrivateKey / Profile,
 > CertificateRequest → Profile / Certificate) : pas de cycle (B27).
 
@@ -284,8 +285,9 @@ Canal `est` depuis la phase 4 (requester `est:<compte>` ou `est-cert:<empreinte>
 suspension (ADR-0017).
 
 **`CertificateRequest`**
-Implémenté : `csr_der`, `profile` → `Profile`, `status` (`pending|issued|rejected|failed` : l'approbation émet
-aussitôt, il n'y a donc pas d'état `approved` ; `failed` = émission impossible au moment de l'approbation),
+Implémenté : `csr_der`, `profile` → `Profile`, `status` (`pending|issued|rejected|failed|expired` : l'approbation
+émet aussitôt, il n'y a donc pas d'état `approved` ; `failed` = émission impossible au moment de l'approbation ;
+`expired` = sans décision après `issuance.pending_expiry_days`, posé par la tâche `cleanup`, gardée, ADR-0023),
 `requested_validity_days`, `requester`, `channel`, `certificate` → `Certificate` (OneToOne), `subject_dn` (sujet
 demandé), `rejection_reason`, `decided_by` (`auto-approve` ou l'acteur), `decided_at`, `metadata` (JSON :
 `ignored_extensions`, `validity_truncated`, `failure` ; `csr_sealed` et `csr_sha256` pour SCEP).
@@ -337,7 +339,9 @@ une écriture par minute), `revoked_at`. Le jeton lui-même n'est stocké nulle 
 `acme.order.create` (avec `replaces`), `acme.challenge.respond|validate`,
 `acme.order.finalize` (avec `insecure_skip_validation`, aussi dans `certificate.issue` en mode lab), depuis le
 lot 7a `admin.token.create|revoke`, `est.account.locked|unlock`, `scep.challenge.locked|unlock` et
-`ratelimit.exceeded` (une fois par période et par clé, ADR-0021), dans la même transaction que l'opération.
+`ratelimit.exceeded` (une fois par période et par clé, ADR-0021), depuis le lot 7b `db.migrate`, `db.backup`,
+`db.backup.delete`, `db.restore`, `keystore.passphrase_change` (nombres seulement) et `maintenance.cleanup` (un
+résumé par passage, ADR-0023), dans la même transaction que l'opération.
 Acteur : `token:<nom>` pour l'API (ADR-0022), `cli` pour la ligne de commande, `system` pour la synchronisation des
 profils, les tâches planifiées et les blocages.
 
@@ -345,8 +349,7 @@ profils, les tâches planifiées et les blocages.
 `value` (texte JSON : un réglage peut être une simple chaîne, un nombre ou `null`), `updated_at`, `updated_by`. Les
 défauts restent dans le code ; chaque écriture est validée par le schéma `RuntimeSettings`
 (`core/settings_schema.py`), qui déclare aussi le niveau d'application du réglage (`hot`, `listener`, `process`).
-Une valeur stockée qui ne passe plus la validation (schéma changé sans migration, ADR-0007) est ignorée avec un
-avertissement. Liste des réglages : §7.
+Une valeur stockée qui ne passe plus la validation (réglage retiré ou resserré) est ignorée avec un avertissement. Liste des réglages : §7.
 **`SettingsRevision`** — une seule ligne, compteur incrémenté dans la même transaction que chaque écriture ; le
 serveur le relit toutes les 5 secondes pour prendre en compte une écriture de la CLI (un `max(updated_at)` ne
 verrait pas un `unset`, qui supprime sa ligne).
@@ -357,9 +360,14 @@ Tables spécifiques aux protocoles (détails dans `docs/protocols/`) :
 
 ### 4.3 Choix de persistance
 
-- **Tortoise ORM** (déjà adopté). SQLite par défaut (`/data/h42pki.sqlite3`), PostgreSQL via `asyncpg` en option.
-- Migrations : **aucune avant la première release** (ADR-0007), le schéma est créé par `generate_schemas=True`.
-  Avant la release : **Aerich** ou outil natif de Tortoise 1.x (**À vérifier**), puis `generate_schemas` réservé aux tests.
+- **Tortoise ORM**. **SQLite seule** pour la première release (`/data/h42pki.sqlite3`) : toute autre URL est refusée
+  au démarrage ; PostgreSQL reste dans les évolutions futures (ADR-0023).
+- **Migrations** intégrées à Tortoise 1.1 (`h42pki.migrations`, `0001_initial` = référence) : appliquées au démarrage
+  de `h42pki serve` après une sauvegarde `pre-migration`, ou par `h42pki db upgrade`, chacune dans une transaction
+  avec son enregistrement ; base plus récente que le code refusée ; `generate_schemas` réservé aux tests dans le
+  processus (ADR-0023, `docs/migrations.md`).
+- **Données protégées par la passphrase** : listées dans `services/encrypted_fields.py` (clés privées logicielles,
+  clés HMAC des EAB, CSR SCEP scellés), rechiffrées ensemble par `h42pki passphrase change`.
 - Les objets cryptographiques sont stockés en **DER** ; le PEM n'est produit qu'en sortie.
 - Toute émission se fait dans une **transaction** (`in_transaction()`) : réservation du numéro de série, insertion,
   audit. Le numéro de CRL est incrémenté sous verrou (`select_for_update` en PostgreSQL ; processus unique en SQLite).
@@ -614,7 +622,7 @@ ces variables-là appartiennent au mécanisme de livraison des secrets, pas à l
 
 | Variable | Défaut | Obligatoire | Rôle |
 |---|---|---|---|
-| `H42_PKI_DATABASE_URL` | `sqlite:///data/h42pki.sqlite3` dans l'image ; `sqlite://data/h42pki.sqlite3` (relatif) hors image | non | Connexion à la base |
+| `H42_PKI_DATABASE_URL` | `sqlite:///data/h42pki.sqlite3` dans l'image ; `sqlite://data/h42pki.sqlite3` (relatif) hors image | non | Base SQLite (seule base de la première release, ADR-0023 : toute autre URL est refusée) |
 | `H42_PKI_CA_PASSPHRASE` | — | **oui** (serveur, et commandes qui utilisent une clé) | Chiffrement des clés privées |
 | `H42_PKI_SERVER_HOSTNAME` | — | **oui** (serveur) | FQDN du service : CN et premier SAN du certificat HTTPS |
 | `H42_PKI_SERVER_ALT_NAMES` | vide | non | Noms supplémentaires du certificat HTTPS (DNS, noms courts admis, et IP), séparés par des virgules |
@@ -656,7 +664,6 @@ pour ne pas interroger la base à chaque requête HTTP (ADR-0021). Chaque régla
 | `server.keep_alive_timeout`, `server.limit_concurrency`, `server.backlog`, `server.max_header_size` | défauts Uvicorn | listener | 1.1 |
 | `logging.level` | `info` | hot | 1.1 |
 | `logging.format` | `text` | process | 1.1 |
-| `database.pool_size` | défaut Tortoise (ignoré en SQLite) | process | 1.1 |
 | `keystore.backend` | `software` | process | évolutions futures (PKCS#11) |
 | `crl.validity_hours` / `crl.regenerate_before_hours` | 168 (≤ 8784) / 48 (< validité) | hot | 3 |
 | `ocsp.response_validity_hours` | 24 (≤ 168), jamais au-delà du `next_update` de la CRL | hot | 3 |
@@ -675,6 +682,11 @@ pour ne pas interroger la base à chaque requête HTTP (ADR-0021). Chaque régla
 | `acme.validation_allowed_networks` / `acme.validation_denied_networks` | `[]` (tout) / `[]` ; CIDR validés à l'écriture | hot | 7a |
 | `acme.http01_connect_timeout_seconds` / `acme.http01_timeout_seconds` / `acme.dns01_timeout_seconds` | 5 / 10 / 10 | hot | 7a |
 | `ocsp.nonce_requests_per_minute` | 60 (par adresse ; au-delà, réponse du cache sans nonce) | hot | 7a |
+| `backup.enabled` / `backup.interval_hours` / `backup.keep` / `backup.pre_migration_keep` | `true` / 24 (1 à 720) / 7 (1 à 365) / 5 (1 à 100) : sauvegardes automatiques et rotation (ADR-0023) | hot | 7b |
+| `issuance.pending_expiry_days` | 30 (1 à 3650) : une demande sans décision devient `expired` | hot | 7b |
+| `acme.order_retention_days` | 30 (1 à 3650) : commandes sans certificat supprimées N jours après leur expiration | hot | 7b |
+| `enrollment.credential_retention_days` | 90 (1 à 3650) : challenges SCEP et EAB expirés, épuisés ou désactivés supprimés | hot | 7b |
+| `audit.retention_days` | `null` (illimité ; sinon 1 à 36500 jours) | hot | 7b |
 
 Les ancres des certificats clients EST sont celles de `server.client_trust_anchors` (plus les AC locales) : il n'y a
 pas de réglage `est.client_trust_anchors`.
@@ -800,8 +812,19 @@ Docker reste compatible (ADR-0016).
 - **`deploy/compose.yaml`** (phase 2, avec `bootstrap.sh`, `podman-compose` par défaut) : racine + intermédiaire + émettrice, chacune avec le nom de son service
   dans `H42_PKI_SERVER_ALT_NAMES` pour que les conteneurs se joignent en HTTPS. Plus de reverse-proxy obligatoire ;
   un exemple avec proxy (`H42_PKI_TRUSTED_PROXIES`) pourra être fourni.
-- **Sauvegarde** : un fichier (la base SQLite) et la passphrase. La perte de la passphrase rend les clés
-  irrécupérables (à documenter dans un runbook d'exploitation : lot 7b pour la sauvegarde et la passphrase, évolutions futures pour le reste).
+- **Données** (ADR-0023, procédures dans [`docs/runbook.md`](runbook.md)) :
+  - une AC = la base SQLite **et** la passphrase, gardées séparément ; la perte de la passphrase rend les clés
+    irrécupérables ;
+  - **verrou** : `h42pki serve` tient un `flock` exclusif sur `/data/h42pki.lock` ; `restore`, `passphrase change`
+    et `db upgrade` l'exigent et se lancent donc serveur arrêté, dans un conteneur ponctuel sur le même volume
+    (`podman run --rm -v VOLUME:/data …`) ;
+  - **sauvegardes** dans `/data/backups` : `h42pki backup` pendant que le serveur tourne, une automatique par jour
+    (7 gardées), une `pre-migration` avant toute migration au démarrage, `pre-restore` et `pre-passphrase` avant
+    les opérations correspondantes ; jamais la passphrase dedans ;
+  - **mise à jour** : la nouvelle image migre la base au démarrage après une sauvegarde ; retour arrière par
+    `h42pki restore` de cette sauvegarde avec l'ancienne image ;
+  - **nettoyage** quotidien (tâche `cleanup`) : demandes `expired`, nonces, commandes ACME sans certificat,
+    challenges et EAB usés ; audit illimité par défaut.
 
 ## 10. Choix techniques
 
