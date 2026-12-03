@@ -564,6 +564,53 @@ class AcmeSettings(_Section):
         ge=1,
         le=168,
     )
+    new_accounts_per_hour: int = _setting(
+        20,
+        apply=ApplyLevel.HOT,
+        description=(
+            "Accounts created per client address and hour (an existing account found again "
+            "does not count); beyond, rateLimited (429) with Retry-After."
+        ),
+        ge=1,
+        le=100000,
+    )
+    new_orders_per_hour: int = _setting(
+        100,
+        apply=ApplyLevel.HOT,
+        description="newOrder requests per account and hour; beyond, rateLimited (429).",
+        ge=1,
+        le=100000,
+    )
+    max_pending_authorizations: int = _setting(
+        100,
+        apply=ApplyLevel.HOT,
+        description=(
+            "Pending, unexpired authorizations an account may hold; a newOrder that would go "
+            "beyond is refused with rateLimited (429)."
+        ),
+        ge=1,
+        le=100000,
+    )
+    failed_validations_per_hour: int = _setting(
+        30,
+        apply=ApplyLevel.HOT,
+        description=(
+            "Failed challenge validations per account and hour; beyond, the account's newOrder "
+            "requests are refused with rateLimited (429) until the hour has passed."
+        ),
+        ge=1,
+        le=100000,
+    )
+    max_concurrent_validations: int = _setting(
+        10,
+        apply=ApplyLevel.HOT,
+        description=(
+            "Challenge validations (outbound http-01 / dns-01 checks) running at once in this "
+            "server; the others wait for a free slot, they are not refused."
+        ),
+        ge=1,
+        le=1000,
+    )
     dns_resolvers: list[str] = _setting(
         [],
         apply=ApplyLevel.HOT,

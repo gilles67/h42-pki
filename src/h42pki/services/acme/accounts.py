@@ -17,7 +17,9 @@ from h42pki.models import AccountStatus, AcmeAccount, AcmeOrder, AuditLog, Enrol
 from h42pki.services.acme.auth import AcmeRequest
 from h42pki.services.acme.context import PREFIX, AcmeContext
 from h42pki.services.acme.eab import EabService
+from h42pki.services.acme.limits import check_new_account
 from h42pki.services.acme.payloads import AccountUpdate, NewAccount, payload
+from h42pki.services.rate_limit import RateLimiter
 
 MAX_CONTACTS = 10
 INVALID_BINDING = "the external account binding is not valid"
@@ -69,7 +71,13 @@ class AccountService:
         return document
 
     async def new_account(
-        self, context: AcmeContext, request: AcmeRequest, eab: EabService | None = None
+        self,
+        context: AcmeContext,
+        request: AcmeRequest,
+        eab: EabService | None = None,
+        *,
+        limiter: RateLimiter | None = None,
+        client: str = "unknown",
     ) -> AccountResult:
         """Create the account of the key, or return the existing one (200, RFC 8555 7.3.1).
 
@@ -86,6 +94,8 @@ class AccountService:
             return AccountResult(existing, False)
         if body.onlyReturnExisting:
             raise AcmeError("accountDoesNotExist", "no account has this key")
+        if limiter is not None:  # only a creation counts (ADR-0021)
+            await check_new_account(limiter, context.settings, client)
         terms = context.settings.terms_of_service_url
         if terms and not body.termsOfServiceAgreed:
             raise AcmeError("malformed", "the terms of service must be agreed to")

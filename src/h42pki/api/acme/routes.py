@@ -15,6 +15,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Request, Response
 
 from h42pki.api.admin.deps import app_settings
+from h42pki.api.client_ip import request_ip_key
 from h42pki.config import Settings
 from h42pki.core.acme.errors import AcmeError
 from h42pki.keystore import optional_keystore
@@ -131,7 +132,9 @@ def _validation(request: Request) -> AcmeValidation:
 
 
 def _orders(request: Request) -> OrderService:
-    return OrderService(optional_keystore(request.app.state.settings))
+    return OrderService(
+        optional_keystore(request.app.state.settings), limiter=request.app.state.rate_limiter
+    )
 
 
 # --- directory and nonces -------------------------------------------------------------------
@@ -179,7 +182,13 @@ async def new_nonce(acme: Context) -> Response:
 async def new_account(request: Request, acme: Context) -> Response:
     signed_request = await signed(request, acme, jwk_allowed=True, kid_allowed=False)
     eab = EabService(optional_keystore(request.app.state.settings))
-    result = await AccountService().new_account(acme, signed_request, eab)
+    result = await AccountService().new_account(
+        acme,
+        signed_request,
+        eab,
+        limiter=request.app.state.rate_limiter,
+        client=request_ip_key(request),
+    )
     return await answer(
         acme,
         AccountService.document(acme, result.account),

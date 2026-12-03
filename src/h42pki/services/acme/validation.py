@@ -14,7 +14,8 @@ import asyncio
 import hashlib
 import ipaddress
 import logging
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Sequence
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Protocol
 from urllib.parse import urljoin, urlsplit
@@ -38,6 +39,8 @@ from h42pki.models import (
     ChallengeType,
     IdentifierType,
 )
+from h42pki.services.acme.limits import record_failed_validation
+from h42pki.services.rate_limit import RateLimiter
 from h42pki.services.settings import SettingsService
 
 log = logging.getLogger(__name__)
@@ -149,9 +152,41 @@ def _redirect(current: str, location: str) -> str:
 class AcmeValidation:
     """The validations of this process (one per application, ``app.state.acme_validation``)."""
 
-    def __init__(self, checker: ChallengeChecker | None = None) -> None:
+    def __init__(
+        self, checker: ChallengeChecker | None = None, *, limiter: RateLimiter | None = None
+    ) -> None:
         self.checker: ChallengeChecker = checker or NetworkChecker()
         self._running: dict[UUID, asyncio.Task[None]] = {}
+        # Failed validations per account (ADR-0021); None: not counted (tests).
+        self._limiter = limiter
+        # Validations checking at once, bounded by acme.max_concurrent_validations (hot).
+        self._active = 0
+        self._slots = asyncio.Condition()
+
+    @property
+    def active(self) -> int:
+        """Validations checking right now."""
+        return self._active
+
+    @asynccontextmanager
+    async def _slot(self) -> AsyncIterator[None]:
+        """Wait for a free validation slot; the capacity is read again at each wait."""
+        async with self._slots:
+            while True:
+                capacity = (await SettingsService().effective()).acme.max_concurrent_validations
+                if self._active < capacity:
+                    break
+                try:  # woken by a release, or checks the capacity again after a while
+                    await asyncio.wait_for(self._slots.wait(), timeout=5.0)
+                except TimeoutError:
+                    pass
+            self._active += 1
+        try:
+            yield
+        finally:
+            async with self._slots:
+                self._active -= 1
+                self._slots.notify_all()
 
     async def start(self, challenge_id: UUID) -> None:
         if challenge_id in self._running:
@@ -196,6 +231,12 @@ class AcmeValidation:
         if due > now:
             await asyncio.sleep((due - now).total_seconds())
             return True
+        async with self._slot():
+            return await self._attempt_now(challenge)
+
+    async def _attempt_now(self, challenge: AcmeChallenge) -> bool:
+        """The attempt itself, inside a validation slot; True when another one follows."""
+        now = datetime.now(UTC)
         attempt = challenge.attempts + 1
         claimed = await AcmeChallenge.filter(
             id=challenge.id, status=ChallengeStatus.PROCESSING, attempts=challenge.attempts
@@ -245,12 +286,19 @@ class AcmeValidation:
             return
         raise AcmeError("malformed", f"challenge type {challenge.type.value} is not supported")
 
-    @staticmethod
     async def _finish(
-        challenge: AcmeChallenge, *, valid: bool, error: dict[str, object] | None, lab: bool
+        self,
+        challenge: AcmeChallenge,
+        *,
+        valid: bool,
+        error: dict[str, object] | None,
+        lab: bool,
     ) -> None:
         authorization = challenge.authorization
         now = datetime.now(UTC)
+        if not valid and self._limiter is not None:
+            settings = (await SettingsService().effective()).acme
+            record_failed_validation(self._limiter, settings, authorization.order.account_id)
         status = ChallengeStatus.VALID if valid else ChallengeStatus.INVALID
         await AcmeChallenge.filter(id=challenge.id, status=ChallengeStatus.PROCESSING).update(
             status=status,

@@ -50,10 +50,12 @@ from h42pki.services.acme.accounts import actor_of
 from h42pki.services.acme.ari import certificate_of
 from h42pki.services.acme.auth import AcmeRequest
 from h42pki.services.acme.context import AcmeContext
+from h42pki.services.acme.limits import check_new_order
 from h42pki.services.acme.payloads import AuthorizationUpdate, Finalize, NewOrder, payload
 from h42pki.services.certificates import CertificateService
 from h42pki.services.issuance import IssuanceService
 from h42pki.services.profiles import spec_of
+from h42pki.services.rate_limit import RateLimiter
 
 TOKEN_BYTES = 32
 StartValidation = Callable[[UUID], Awaitable[None]]
@@ -84,8 +86,11 @@ class OrderView:
 
 
 class OrderService:
-    def __init__(self, keystore: KeyStore | None = None) -> None:
+    def __init__(
+        self, keystore: KeyStore | None = None, *, limiter: RateLimiter | None = None
+    ) -> None:
         self._keystore = keystore
+        self._limiter = limiter
 
     # --- newOrder -------------------------------------------------------------------------
 
@@ -109,6 +114,10 @@ class OrderService:
                 )
         replaced = await self._replaced(account, body.replaces) if body.replaces else None
         now = datetime.now(UTC)
+        if self._limiter is not None:
+            await check_new_order(
+                self._limiter, context.settings, account.id, identifiers=len(identifiers), now=now
+            )
         expires = now + timedelta(hours=context.settings.order_lifetime_hours)
         authz_expires = min(
             expires, now + timedelta(hours=context.settings.authorization_lifetime_hours)

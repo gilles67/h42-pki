@@ -25,6 +25,7 @@ STATUS = {
     "invalidContact": 400,
     "malformed": 400,
     "orderNotReady": 403,
+    "rateLimited": 429,
     "rejectedIdentifier": 400,
     "serverInternal": 500,
     "unauthorized": 403,

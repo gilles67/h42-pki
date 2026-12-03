@@ -67,9 +67,9 @@ def create_app(settings: Settings | None = None, *, manage_database: bool = True
     app.state.ocsp_cache = OcspCache()
     app.state.revocation_listener = app.state.ocsp_cache.invalidate
     # Background validations of ACME challenges (checker replaced by the tests).
-    app.state.acme_validation = AcmeValidation()
     # Rate limits and lockouts of unknown identifiers, in memory (ADR-0021).
     app.state.rate_limiter = RateLimiter()
+    app.state.acme_validation = AcmeValidation(limiter=app.state.rate_limiter)
     # Public routes only on the HTTP listener, everything on HTTPS (ADR-0012).
     app.add_middleware(ListenerRoutesMiddleware)
     # Request bodies bounded before they are read (ADR-0021); outermost, so it runs first.
