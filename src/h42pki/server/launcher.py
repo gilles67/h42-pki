@@ -119,6 +119,8 @@ class Launcher:
         self._settings = settings
         self._app = app
         self._watcher = watcher or SettingsWatcher()
+        # The request size limit reads the snapshot of this watcher (api/body_limit.py).
+        app.state.settings_watcher = self._watcher
         self._tls_wait = TLS_WAIT_SECONDS if tls_wait_seconds is None else tls_wait_seconds
         self._beat_interval = (
             HEARTBEAT_INTERVAL_SECONDS if heartbeat_interval is None else heartbeat_interval

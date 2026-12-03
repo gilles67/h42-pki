@@ -30,6 +30,8 @@ EXPECTED_LEVELS = {
     "server.limit_concurrency": ("listener", ("http", "https")),
     "server.backlog": ("listener", ("http", "https")),
     "server.max_header_size": ("listener", ("http", "https")),
+    "server.max_request_bytes": ("hot", ()),
+    "server.auth_failures_per_minute": ("hot", ()),
     "crl.validity_hours": ("hot", ()),
     "crl.regenerate_before_hours": ("hot", ()),
     "ocsp.response_validity_hours": ("hot", ()),

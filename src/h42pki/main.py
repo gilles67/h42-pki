@@ -8,6 +8,7 @@ from tortoise.contrib.fastapi import RegisterTortoise
 
 from h42pki import __version__
 from h42pki.api import acme, admin, est, federation, health, ocsp, public, scep
+from h42pki.api.body_limit import BodyLimitMiddleware
 from h42pki.api.est import EstError, est_error_handler
 from h42pki.api.listener import ListenerRoutesMiddleware
 from h42pki.api.problems import exception_handlers, install_problem_schemas
@@ -71,6 +72,9 @@ def create_app(settings: Settings | None = None, *, manage_database: bool = True
     app.state.rate_limiter = RateLimiter()
     # Public routes only on the HTTP listener, everything on HTTPS (ADR-0012).
     app.add_middleware(ListenerRoutesMiddleware)
+    # Request bodies bounded before they are read (ADR-0021); outermost, so it runs first.
+    app.add_middleware(BodyLimitMiddleware)
+    app.state.settings_watcher = None  # SettingsWatcher, set by the launcher
     app.include_router(health.router)
     app.include_router(admin.router)
     app.include_router(federation.router)

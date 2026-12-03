@@ -182,6 +182,26 @@ class ServerSettings(_Section):
         ge=1024,
         le=1024 * 1024,
     )
+    max_request_bytes: int = _setting(
+        128 * 1024,
+        apply=ApplyLevel.HOT,
+        description=(
+            "Largest request body in bytes, on every route: a larger request is refused (413) "
+            "before its body is read. EST, SCEP, OCSP and ACME also keep their own 64 KiB limit."
+        ),
+        ge=1024,
+        le=16 * 1024 * 1024,
+    )
+    auth_failures_per_minute: int = _setting(
+        10,
+        apply=ApplyLevel.HOT,
+        description=(
+            "Failed authentications per client address and minute on the administration API "
+            "(admin tokens) and the federation enrolment (invitations); beyond, 429."
+        ),
+        ge=1,
+        le=10000,
+    )
 
     @field_validator("tls_ciphers")
     @classmethod
