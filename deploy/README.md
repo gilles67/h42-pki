@@ -5,10 +5,10 @@ There is no reverse proxy: each container serves HTTP and HTTPS by itself, and i
 certificate of its own HTTPS server.
 
 > [!WARNING]
-> Example only. The admin API has **no authentication** yet
-> ([ADR-0008](../docs/adr/0008-api-admin-sans-authentification.md)): anyone who reaches the HTTPS
-> port can create an invitation, hence a CA. Ports are published on `127.0.0.1` only; keep it so.
-> The passphrases in `secrets/EXAMPLE-*.txt` are public.
+> Example only. The passphrases in `secrets/EXAMPLE-*.txt` are public. Ports are published on `127.0.0.1`.
+> The admin API needs a token ([ADR-0022](../docs/adr/0022-authentification-api-admin.md)): create one inside a
+> container, for example `podman-compose -f deploy/compose.yaml exec issuing h42pki token create --name me
+> --role operator`; it is printed once.
 
 ## Run it
 
@@ -93,8 +93,19 @@ hierarchy, trusting the root (`LEGO_CA_CERTIFICATES`, `REQUESTS_CA_BUNDLE`):
 - keyChange: `lego accounts keyrollover`, then the account works with its new key;
 - `acme.require_eab`: lego stops without EAB, then lego (`--eab --eab.kid --eab.hmac`) and certbot (`--eab-kid
   --eab-hmac-key`) open accounts with keys of `h42pki acme eab create` (a single-use key is refused twice);
+- the outbound validation policy ([ADR-0021](../docs/adr/0021-limitation-de-debit-et-limites-des-entrees.md)):
+  the IP address of the lego container put in `acme.validation_denied_networks` makes the challenge `invalid` at
+  the first attempt (`rejectedIdentifier`);
+- a rate limit: with `acme.new_orders_per_hour` set to 1, the second order of a new account gets `rateLimited`
+  (lego honours `Retry-After` and would wait about an hour: the script stops it once the refusal is seen);
 - no private key, HMAC key, challenge token or unused nonce in the logs of the container, no HMAC key in the
   audit.
+
+Admin API tokens: `bootstrap.sh`, `est-test.sh` and `revocation-test.sh` each create their own token with the
+smallest role they need (`operator`), pass it to `curl -H @file` (never on a command line), check that a request
+without it gets `401`, check that it is in neither the logs nor the audit, then revoke it. `smoke-test.sh` does the
+same with a `read` token. The other scripts use the CLI only. No script uses the ACME lab mode, which makes no
+outbound request anyway: the validation policy needs no adjustment there.
 
 Images: `LEGO_IMAGE`, `CERTBOT_IMAGE`, `CHALLTESTSRV_IMAGE` select others.
 
@@ -168,5 +179,6 @@ the parent.
 
 - `smoke-test.sh`: builds the image and checks one container alone (health, HTTPS, idle mode). Podman by default,
   `CONTAINER_ENGINE=docker` for Docker.
-- `engine.sh`: choice of the engine, sourced by both scripts.
+- `engine.sh`: choice of the engine, and the helpers for admin tokens (`admin_header`, `AUDIT_HAS_SECRET`), sourced
+  by the scripts.
 

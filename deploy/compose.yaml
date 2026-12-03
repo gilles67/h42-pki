@@ -1,6 +1,6 @@
 # Example hierarchy: root -> intermediate -> issuing, one container per CA (see README.md).
 #
-# The admin API has no authentication yet (ADR-0008): ports are only published on 127.0.0.1.
+# The admin API needs a token (ADR-0022, `h42pki token create`); ports are only published on 127.0.0.1.
 # The passphrases below are EXAMPLES, committed in the repository: never use them for a real CA.
 
 x-ca: &ca

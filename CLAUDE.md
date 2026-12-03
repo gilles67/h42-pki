@@ -36,9 +36,10 @@ révocation : CRL, OCSP, statut `expired` en base, purge, contrôle par une AC f
 comptes, `cacerts`, `simpleenroll`, `simplereenroll`, `csrattrs`, `serverkeygen` (phase 4) ; SCEP : RA dédié,
 challenges, `GetCACaps`, `GetCACert`, `PKCSReq`, `CertPoll`, renouvellement, `GetCert`, `GetCRL` (phase 5) ; ACME :
 comptes, commandes, http-01, dns-01 et jokers, adresses IP, `finalize`, `revokeCert` (lot 6a), `keyChange`, EAB,
-ARI et `replaces` (lot 6b). Le code suit la structure en couches cible ; ce qui n'existe pas encore est marqué
-« à venir » au §3.
-**Prochaine étape : phase 7 (préparation de la première release), lot 7a (protection).** Rappel daté :
+ARI et `replaces` (lot 6b) ; phase 7, lot 7a (protection) : limitation de débit, limites des entrées, politique
+réseau des validations ACME, jetons et rôles de l'API d'administration. Le code suit la structure en couches cible ;
+ce qui n'existe pas encore est marqué « à venir » au §3.
+**Prochaine étape : phase 7, lot 7b (données : migrations, sauvegarde, nettoyage).** Rappel daté :
 **15 mars 2029**, `tls_server` à 47 jours au maximum (SC-081v3), **à faire à la main** (`core/profiles.py`).
 
 **Décisions du 2026-11-22, en place depuis la phase 1.1** — à respecter :
@@ -94,6 +95,21 @@ ARI et `replaces` (lot 6b). Le code suit la structure en couches cible ; ce qui 
   démarrage ; mode lab `acme.insecure_skip_validation` **refusé en production** ; approbation du profil ou
   `acme.manual_approval` → `processing` + `Retry-After` ; chaîne `application/pem-certificate-chain` (B38) ;
   `revokeCert` par la clé du compte ou du certificat ; **`tls_server` à 47 jours, 100 au plus** (SC-081v3).
+- **Protection** (ADR-0021, 2026-12-03) : compteurs **en mémoire** du processus (`services/rate_limit.py`, partie
+  pure `core/rate_limit.py`), perdus au redémarrage, limites en réglages `hot` ; `429` + `Retry-After` (format du
+  canal), audit `ratelimit.exceeded` **une fois par période et par clé** ; adresse du client = pair TCP, ou
+  `X-Forwarded-For` (premier saut non fiable depuis la droite) seulement depuis `H42_PKI_TRUSTED_PROXIES`
+  (`api/client_ip.py`) ; blocage EST et SCEP **en base** sur `EnrollmentCredential` (5 échecs → 15 min, même réponse
+  qu'un échec, sans scrypt), noms inconnus bloqués en mémoire ; OCSP avec nonce au-delà de la limite → réponse du
+  cache **sans nonce** ; `server.max_request_bytes` → `413` sans lire le corps (`api/body_limit.py`) ; validations
+  ACME : tout permis par défaut, **boucle locale, réservés et adresses du conteneur toujours refusés**, connexion à
+  l'adresse contrôlée (pas de DNS rebinding), refus définitif sans nouvel essai.
+- **Authentification de l'API d'administration** (ADR-0022, remplace ADR-0008) : jetons `h42adm_…` (SHA-256,
+  montrés une fois, expiration facultative, révocables), **créés par la CLI seulement** (`h42pki token …`, aucune
+  route de gestion), rôles cumulatifs `read` / `operator` / `admin` ; **toute route `/api` déclare son rôle**
+  (`api/admin/auth.py`) et un test d'inventaire le vérifie ; `sub_ca` et certificats d'AC réservés à `admin` ;
+  même `401` pour tout jeton refusé, `403` rôle insuffisant ; acteur d'audit `token:<nom>` ; toujours actif, la CLI
+  reste non authentifiée.
 
 - **Socle** : `config.py` (`Settings`, variables `H42_PKI_*`, `H42_PKI_*_FILE`, secrets de conteneur (Podman ou Docker) dans `/run/secrets`
   ou `H42_PKI_SECRETS_DIR`, contrôle des permissions des fichiers de secrets), `db.py` (config Tortoise), `main.py`
@@ -108,7 +124,7 @@ ARI et `replaces` (lot 6b). Le code suit la structure en couches cible ; ce qui 
   `periodic.py` (`PeriodicTask` : au démarrage puis à intervalle, état pour `/health`), `maintenance.py` (CRL toutes les
   15 min, validations ACME dues et nonces ACME expirés toutes les 30 s, statut `expired` toutes les heures, purge
   `service_tls` / `scep_ra` et des nonces SCEP, contrôle auprès de
-  la mère et certificat RA SCEP (`scep_ra`) chaque jour).
+  la mère et certificat RA SCEP (`scep_ra`) chaque jour, purge des compteurs de limitation (`ratelimit`) chaque minute).
 - **`core/`** (pur, synchrone, testé par `tests/unit/core/test_purity.py`) : `keys.py` (`KeyAlgorithm` RSA/EC/Ed25519,
   génération, PKCS#8 DER chiffré, hachage de signature), `names.py` (`NameAttributes`, `Subject`, `rfc4514`),
   `passwords.py` (scrypt des comptes EST), `challenges.py` (challenges SCEP), `acme/` (`jws.py` JWS et empreintes,
@@ -122,6 +138,8 @@ ARI et `replaces` (lot 6b). Le code suit la structure en couches cible ; ce qui 
   d'application), `service_tls.py` (quand réémettre le certificat HTTPS), `federation.py` (jeton, contraintes d'une AC
   fille), `chain.py` (épinglage, chaîne, certificat d'AC reçu), `crl.py` (CRL, motifs de révocation), `ocsp.py`
   (requêtes, réponses signées par l'AC, vérification d'une réponse côté fille), `validity.py`, `serial.py`,
+  `rate_limit.py` (seau à jetons, blocage), `client_ip.py` (adresse du client derrière un proxy de confiance),
+  `networks.py` (politique réseau des validations ACME), `admin_tokens.py` (jetons d'admin et rôles),
   `errors.py`. `issuance.py` pose aussi le CDP et l'AIA OCSP.
 - **`keystore/`** : `KeyStore` (protocole : `generate`, `load`, `export_encrypted` pour la clé TLS,
   `export_for_enrollment` — **seul export en clair**, EST `serverkeygen` ; `decrypt` et `sign` RSA PKCS#1 v1.5 pour
@@ -137,15 +155,18 @@ ARI et `replaces` (lot 6b). Le code suit la structure en couches cible ; ce qui 
   `EstService` (EST), `client_auth` (vérification des certificats clients, B45), `ScepRaManager` (certificat RA),
 `ScepChallengeService` (challenges), `ScepService` (SCEP), `services/acme/` (`context`, `nonces`, `auth`,
 `accounts` (dont `keyChange`), `orders`, `validation` (`AcmeValidation`, `NetworkChecker`), `revocation`, `eab`
-(`EabService`), `ari`), `credentials` (usage limité partagé par les challenges SCEP et les clés EAB). Transactions, audit, crypto via `asyncio.to_thread` ; le
+(`EabService`), `ari`, `limits` (limites ACME), `local_addresses` (adresses du conteneur)), `credentials` (usage
+limité partagé par les challenges SCEP et les clés EAB, blocage après échecs), `rate_limit` (`RateLimiter`, sur
+`app.state.rate_limiter`), `admin_tokens` (`AdminTokenService`). Transactions, audit, crypto via `asyncio.to_thread` ; le
   keystore est passé explicitement et n'est construit que pour les opérations sur une clé (passphrase facultative
   ailleurs, B32).
 - **Modèles** `models/` (un fichier par agrégat : `private_key` (`purpose` `ca|tls|serverkeygen|scep_ra`), `authority`, `profile`,
-  `certificate`, `request` (canal `system`), `audit`, `setting` (`Setting`, `SettingsRevision`), `federation` (`FederationInvitation`), `crl` (`Crl`), `enrollment` (`EnrollmentCredential`), `scep` (`ScepTransaction`, `ScepNonce`), `acme` (`AcmeNonce`, `AcmeAccount`, `AcmeOrder`, `AcmeAuthorization`, `AcmeChallenge`), base
+  `certificate`, `request` (canal `system`), `audit`, `setting` (`Setting`, `SettingsRevision`), `federation` (`FederationInvitation`), `crl` (`Crl`), `enrollment` (`EnrollmentCredential`), `scep` (`ScepTransaction`, `ScepNonce`), `acme` (`AcmeNonce`, `AcmeAccount`, `AcmeOrder`, `AcmeAuthorization`, `AcmeChallenge`), `admin_token` (`AdminToken`), base
   `TimestampedModel`) : FK sans cycle (B27), stockage DER, `AuditLog.record()`. Un certificat est
   toujours enregistré signé.
-- **API** : `api/admin/` (`routes.py`, `schemas.py` écrits à la main, `extra="forbid"`, `deps.py` : keystore,
-  services et `current_actor` = `"anonymous"`, ADR-0008), `api/problems.py` (toutes les erreurs en
+- **API** : `api/admin/` (`routes.py`, `schemas.py` écrits à la main, `extra="forbid"`, `deps.py` : keystore et
+  services, `auth.py` : jeton Bearer et rôle de chaque route, ADR-0022 ; `GET /api/v1/rate-limits`),
+  `api/client_ip.py` (adresse du client pour les limites), `api/body_limit.py` (`413`), `api/problems.py` (toutes les erreurs en
   `application/problem+json`, schéma `Problem` déclaré dans l'OpenAPI), `api/public/` (`/ca/{name}.crt|.pem`,
   `/ca/chain.pem` et `/crl/{name}.crl` en HTTP, cache `ETag` / 304 partagé dans `cache.py`, aucune clé touchée ;
   `/favicon.ico`, fichier de `static/` lu une fois par `assets.py`), `api/ocsp/` (`POST /ocsp`, `GET /ocsp/{requête}`,
@@ -160,8 +181,9 @@ ARI et `replaces` (lot 6b). Le code suit la structure en couches cible ; ce qui 
   `authority init|status|export|update|abandon|check-parent`, `request list|show|approve|reject`,
   `federation invite|invitations|revoke-invitation|children|revoke-child`, `profile list|show|enable|disable`,
   `certificate list|export|revoke|delete-key`, `crl show|generate`,
-  `est account create|list|show|disable|enable|reset-password|delete`,
-  `scep challenge create|list|show|disable|enable|delete`, `acme account list|show|deactivate`,
+  `est account create|list|show|disable|enable|unlock|reset-password|delete`,
+  `scep challenge create|list|show|disable|enable|unlock|delete`, `acme account list|show|deactivate`,
+  `token create|list|show|revoke`,
   `acme eab create|list|show|disable|enable|delete`,
   `config show|get|set|unset` ; `_runtime.py`
   ouvre la même base que le serveur et transforme les erreurs en message
@@ -193,26 +215,29 @@ src/h42pki/
     keys.py  names.py  extensions.py  profiles.py  csr.py  issuance.py  publication.py  inspection.py
     hostnames.py  settings_schema.py  service_tls.py  federation.py  chain.py  validity.py  serial.py
     crl.py  ocsp.py  passwords.py  est.py  challenges.py  cms.py  errors.py     — en place
+    rate_limit.py  client_ip.py  networks.py  admin_tokens.py                  — en place
     acme/  (jws, identifiers, states, ari, errors)                              — en place
   keystore/          # base.py (KeyStore), software.py — en place ; pkcs11.py dans les évolutions futures
   models/            # private_key, authority, profile, certificate, request, audit, setting, federation, crl,
-                     # enrollment, scep, acme
+                     # enrollment, scep, acme, admin_token
   services/          # authority, issuance, profiles, publication, keys, certificates, settings, tls_service,
                      # federation, federation_client, subordinate, x509_fields, revocation, crl, ocsp,
                      # maintenance, parent_check, est_accounts, est, client_auth, scep_ra,
-                     # scep_challenges, scep, acme/ — en place
+                     # scep_challenges, scep, acme/, credentials, rate_limit, admin_tokens — en place
   api/
     problems.py      # handlers application/problem+json (RFC 9457)        — en place
-    listener.py  client_cert.py  health.py                                  — en place
-    admin/           # /api/v1/... (routes, schemas, deps ; sans auth jusqu'à la release, ADR-0008) — en place
+    listener.py  client_cert.py  client_ip.py  body_limit.py  health.py     — en place
+    admin/           # /api/v1/... (routes, schemas, deps, auth : jetons et rôles, ADR-0022) — en place
     public/          # /ca/* (AIA caIssuers, chaîne), /crl/*, /favicon.ico — en place
     federation/      # /api/v1/federation — en place
     ocsp/            # /ocsp — en place
     est/             # /.well-known/est — en place
     scep/            # /scep — en place
     acme/            # /acme — en place
-  tasks/             # tls_service, periodic, maintenance (CRL, expired, purge, contrôle auprès de la mère)
+  tasks/             # tls_service, periodic, maintenance (CRL, expired, purge, contrôle auprès de la mère,
+                     # ratelimit)
   cli/               # Typer : authority, profile, certificate, crl, est, scep, acme, request, federation, config,
+                     # token,
                      # healthcheck, serve
 deploy/              # compose.yaml (3 niveaux), bootstrap.sh, est-test.sh, scep-test.sh (sscep/ : image de
                      # sscep), acme-test.sh, revocation-test.sh, smoke-test.sh, engine.sh
@@ -297,9 +322,11 @@ Avant de déclarer une tâche terminée : `ruff check`, `ruff format --check`, `
 
 ## 6. Règles de sécurité (non négociables)
 
-> **API d'administration sans authentification** jusqu'à la première release (ADR-0008) : ne pas en ajouter,
-> mais ne jamais exposer le service hors de `127.0.0.1` / réseau de conteneurs interne. Les mécanismes propres aux
-> protocoles (JWS ACME, challenge SCEP, invitation de fédération, auth EST) sont, eux, implémentés normalement.
+> **API d'administration authentifiée** (ADR-0022, remplace ADR-0008) : jeton Bearer `h42adm_…` et rôle minimal
+> sur **toute** route `/api` (`api/admin/auth.py`) ; une nouvelle route sans rôle fait échouer le test d'inventaire
+> (`tests/integration/test_admin_auth.py`). Jamais de route de gestion des jetons, jamais d'option qui désactive
+> l'authentification. Le service peut être exposé ; on recommande un réseau interne et HTTPS. Les mécanismes propres
+> aux protocoles (JWS ACME, challenge SCEP, invitation de fédération, auth EST) restent ceux de leur protocole.
 
 1. **Jamais** de clé privée, passphrase, mot de passe de challenge, secret EAB ou jeton dans les logs,
    les exceptions, les réponses d'API ou les tests imprimés.
@@ -319,12 +346,14 @@ Avant de déclarer une tâche terminée : `ruff check`, `ruff format --check`, `
    jamais en dur ni dans le dépôt. `config/pki.json`, `*.sqlite3`, `*.pem`, `*.key` sont ignorés par git.
 8. Comparaisons de secrets en temps constant (`hmac.compare_digest`). Secrets **choisis par des humains** (mots de
    passe EST) hachés par scrypt (`core/passwords.py`), même coût pour un compte inconnu ; secrets **générés** par le
-   serveur avec ≥ 128 bits d'entropie (jetons de fédération, challenges SCEP) en SHA-256, montrés une fois.
+   serveur avec ≥ 128 bits d'entropie (jetons de fédération et d'admin, challenges SCEP) en SHA-256, montrés une
+   fois.
 9. CRL et AIA servis en **HTTP simple** (pas de redirection HTTPS) pour éviter les boucles de validation ;
    SCEP en HTTP et HTTPS (sécurité CMS) ; EST, ACME, la fédération et l'API d'admin uniquement en **HTTPS** (depuis la phase 1.1 : le listener HTTP ne sert
    que les routes publiques, ADR-0012).
 10. Le certificat client se lit **uniquement** dans `scope["extensions"]["tls"]` (lanceur, ADR-0012) ; l'en-tête
-    `Client-Cert` d'un reverse-proxy n'est pris en compte que si la requête vient de `H42_PKI_TRUSTED_PROXIES`.
+    `Client-Cert` d'un reverse-proxy n'est pris en compte que si la requête vient de `H42_PKI_TRUSTED_PROXIES`, et
+    `X-Forwarded-For` de même (adresse du client pour les limites, `api/client_ip.py`, ADR-0021).
 11. La clé de l'AC ne sert jamais à TLS : le serveur HTTPS a sa propre clé (`purpose = tls`, ADR-0013). Elle ne
     sert jamais non plus à SCEP (ni déchiffrement, ni signature) : seule la clé du RA (`purpose = scep_ra`, ADR-0019)
     est passée à `KeyStore.decrypt` / `sign`.
@@ -334,6 +363,12 @@ Avant de déclarer une tâche terminée : `ruff check`, `ruff format --check`, `
     seule fois ; le mode lab `acme.insecure_skip_validation` est refusé en production (écriture et démarrage) et
     toujours signalé (journal, `/health`, audit) ; ni jeton de défi, ni nonce, ni clé HMAC dans les journaux ou
     l'audit ; un `alg` MAC n'est accepté que dans le JWS interne d'une EAB.
+14. Tout point d'entrée qui coûte (scrypt, déchiffrement RSA, signature par la clé de l'AC, requête sortante) est
+    borné par une limite en réglage `hot` (ADR-0021) ; un dépassement s'audite une fois par période et par clé, jamais
+    avec un secret dans la clé. Une validation ACME ne joint jamais la boucle locale, une adresse réservée ni le
+    conteneur lui-même, et se connecte à l'adresse qu'elle a contrôlée.
+15. Une route `/api` déclare son rôle (`read`, `operator`, `admin`) ; ce qui touche un certificat d'AC exige
+    `admin` (ADR-0022).
 
 ## 7. Tests
 
@@ -341,6 +376,8 @@ Stratégie complète : `docs/testing.md`. L'essentiel :
 
 - `pytest` + `pytest-asyncio` (mode `auto`), `httpx.AsyncClient` + `ASGITransport` pour l'API.
 - Base Tortoise **en mémoire** (`sqlite://:memory:`) réinitialisée par test via fixture dans `tests/conftest.py`.
+- API d'admin : la fixture `client` porte un jeton `admin` (acteur d'audit `TEST_ACTOR` = `token:test-admin`) ;
+  `anon_client` n'en a pas ; `client_with_role(Role.READ)` crée un client d'un autre rôle (ADR-0022).
 - Clés de test : générées **une fois par session** (fixtures `scope="session"`), RSA 2048 / EC P-256.
   Ne jamais générer de RSA 4096 dans un test unitaire.
 - Temps : `time-machine` pour expiration, `nextUpdate` CRL, cache OCSP, nonces ACME.

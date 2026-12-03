@@ -28,8 +28,9 @@ les réponses portent `Content-Transfer-Encoding: base64`, en lignes de 76 carac
 ## 2. Comptes et authentification
 
 - **Comptes EST** (`EnrollmentCredential`, `kind = est_basic`) : API `/api/v1/est/accounts` (`POST`, `GET`,
-  `GET /{username}`, `POST /{username}/disable|enable`, `POST /{username}/password`, `DELETE /{username}`) et CLI
-  `h42pki est account create|list|show|disable|enable|reset-password|delete`. Mot de passe choisi (8 à 1024
+  `GET /{username}`, `POST /{username}/disable|enable|unlock`, `POST /{username}/password`, `DELETE /{username}` ;
+  jeton d'admin, rôle `read` pour lire, `operator` pour écrire, ADR-0022) et CLI
+  `h42pki est account create|list|show|disable|enable|unlock|reset-password|delete`. Mot de passe choisi (8 à 1024
   caractères, par l'entrée standard en CLI : `--password -`) ou généré (24 caractères, montré une seule fois). Hachage
   scrypt (N 2^15, r 8, p 3), compte désactivé ou expiré refusé. Un compte peut demander **tout profil non désactivé**.
   Audit `est.account.*`, jamais de mot de passe.
@@ -44,6 +45,16 @@ les réponses portent `Content-Transfer-Encoding: base64`, en lignes de 76 carac
 - Identité enregistrée (`requester`, acteur d'audit) : `est:<compte>` ou `est-cert:<SHA-256 du certificat>`.
 - Échec → `401` + `WWW-Authenticate: Basic realm="h42pki-est"`, message générique. Pas de *channel binding*
   `tls-unique`.
+- **Limites (ADR-0021, B56 fermé)** :
+  - `est.auth_attempts_per_minute` (30) essais Basic par adresse, contrôlés **avant** le scrypt ; au-delà, `429` en
+    texte brut avec `Retry-After` ;
+  - **blocage temporaire** : `est.lockout_threshold` (5) échecs en `est.lockout_minutes` (15) bloquent le compte
+    pendant 15 minutes. Pendant le blocage, la réponse est **le même `401`**, sans scrypt. Le blocage est stocké sur
+    le compte (`failed_attempts`, `last_failure_at`, `locked_until`), survit au redémarrage et se lève tout seul ;
+    un succès remet le compteur à zéro. Audit `est.account.locked` ;
+  - un nom inconnu est bloqué de la même façon, en mémoire : la réponse ne révèle pas si un compte existe ;
+  - déblocage : `h42pki est account unlock NOM` ou `POST /api/v1/est/accounts/{username}/unlock` (rôle `operator`),
+    audit `est.account.unlock` ; `list` et `show` affichent `locked_until`.
 
 ## 3. Émission, approbation, relance
 
@@ -88,7 +99,8 @@ n'impose rien (aucun profil intégré aujourd'hui).
 
 ## 7. Erreurs
 
-Texte brut (`text/plain`), jamais `problem+json` : `400` (base64 ou CSR illisible, refus du profil avec le motif,
+Texte brut (`text/plain`), jamais `problem+json` (sauf le `413` d'un corps plus grand que `server.max_request_bytes`,
+refusé avant toute logique EST, ADR-0021) : `429` (essais Basic trop nombreux pour l'adresse, `Retry-After`), `400` (base64 ou CSR illisible, refus du profil avec le motif,
 réenrôlement qui change l'identité), `401`, `403` (profil désactivé, demande rejetée), `404` (EST désactivé, label ou
 opération inconnus, pas de profil par défaut), `405` (mauvaise méthode, `Allow`), `409` (clé déjà remise ou
 supprimée), `501` (`fullcmc`), `503` (pas d'AC active, AC révoquée, passphrase absente).
@@ -99,7 +111,11 @@ supprimée), `501` (`fullcmc`), `503` (pas d'AC active, AC révoquée, passphras
   (base64 tolérant, certs-only, `CsrAttrs` relu par un petit décodeur, `multipart/mixed` relu par `email`).
 - Intégration : `test_est_accounts.py` (API et CLI), `test_est.py` (désactivé par défaut, labels, Basic, 401, 403,
   relances, rejet, idempotence, `Client-Cert` d'un proxy de confiance, B45), `test_est_reenroll.py`,
-  `test_est_serverkeygen.py`, `server/test_est_tls.py` (vrai certificat client en TLS, rien en HTTP).
+  `test_est_serverkeygen.py`, `server/test_est_tls.py` (vrai certificat client en TLS, rien en HTTP),
+  `test_est_lockout.py` (blocage après 5 échecs sans scrypt pendant le blocage, déblocage automatique, par la CLI
+  et par l'API, nom inconnu, `429` par adresse).
 - Interop : `deploy/est-test.sh` après `deploy/bootstrap.sh` (curl + openssl), et avec `ESTCLIENT=…` le client
   `estclient` de `github.com/globalsign/est` (v1.0.6, construit dans une image `golang` avec `CGO_ENABLED=1`) :
-  `cacerts`, `enroll`, `csrattrs`, `reenroll` (mTLS), `serverkeygen`.
+  `cacerts`, `enroll`, `csrattrs`, `reenroll` (mTLS), `serverkeygen`. Le script crée un jeton d'admin `operator`
+  par la CLI pour supprimer la copie de la clé, vérifie le `401` sans jeton, et que le jeton n'est ni dans les
+  journaux ni dans l'audit.

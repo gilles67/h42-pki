@@ -38,9 +38,13 @@ markers = ["interop: requires external tools / a container engine", "slow: long-
 - Clés `scope="session"` : `rsa2048_key`, `ec_p256_key`, `ec_p384_key`, `ed25519_key`.
 - Fabriques : `root_ca` (AC racine active), `issuing_ca` (fille signée par `root_ca`), `make_csr(**subject, sans=…)`,
   `issued_cert(profile=…)`, `revoked_cert(reason=…)`.
-- `client` : `httpx.AsyncClient(transport=ASGITransport(app=create_app(settings)), base_url="http://testserver")`
-  avec lifespan géré (tâches planifiées **désactivées** en test, appelées explicitement).
-- `admin_headers` : jeton d'admin créé en base.
+- `transport` : `ASGITransport` de l'application démarrée (lifespan géré ; tâches planifiées **désactivées** en
+  test, appelées explicitement), partagé par les clients d'un même test.
+- `client` : `httpx.AsyncClient(base_url="http://testserver")` avec un jeton d'admin `admin` créé en base
+  (`Authorization: Bearer …`, acteur d'audit `TEST_ACTOR` = `token:test-admin`, ADR-0022).
+- `anon_client` : le même sans jeton (routes publiques, tests de `401`) ; `client_with_role(Role.READ)` : un client
+  d'un autre rôle (tests de `403`). `bearer(name, role)` donne l'en-tête d'un nouveau jeton.
+- Tests du lanceur et sous-processus : `Instance.admin_token(role=…)` crée le jeton par la CLI, comme un exploitant.
 - `proxy_client_cert(cert)` : en-têtes simulant le reverse-proxy mTLS (pour EST).
 
 ## 4. Règles

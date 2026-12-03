@@ -1,6 +1,10 @@
 # ADR-0008 — API d'administration sans authentification jusqu'à la première release
 
-- **Statut** : accepté
+> **Remplacée par l'ADR-0022** (phase 7, lot 7a) : l'API d'administration exige un jeton Bearer et un rôle. Le
+> texte ci-dessous est conservé pour l'historique ; ses mesures compensatoires et sa dernière consigne ne
+> s'appliquent plus.
+
+- **Statut** : **remplacé** par [ADR-0022](0022-authentification-api-admin.md) le 2026-12-03
 - **Date** : 2026-11-21
 
 ## Contexte

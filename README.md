@@ -29,9 +29,10 @@ the CA issues and renews the certificate of its own HTTPS server
 
 > [!WARNING]
 > **Early development, not for production use.**
-> The admin API has **no authentication** until the first release ([ADR-0008](docs/adr/0008-api-admin-sans-authentification.md)):
-> only expose it on `127.0.0.1` or on an internal container network. The database schema can change without migrations
+> The database schema can change without migrations
 > ([ADR-0007](docs/adr/0007-pas-de-migration-avant-release.md)): do not store a real CA in it.
+> The admin API requires a bearer token with a role
+> ([ADR-0022](docs/adr/0022-authentification-api-admin.md)); an internal network and HTTPS remain recommended.
 
 ## Quick start
 
@@ -57,6 +58,21 @@ curl --cacert root.pem https://127.0.0.1:8443/health
 ```
 
 The admin API (`/api/v1`) and its interactive docs (`https://127.0.0.1:8443/docs`) are served over **HTTPS only**.
+Every `/api/v1` route needs an **admin token**. Tokens are created by the CLI only, and printed once: the first one
+comes from the machine or container that holds the database.
+
+```bash
+uv run h42pki token create --name me --role admin > token.txt   # read, operator or admin; --expires-in-days N
+chmod 600 token.txt
+printf 'Authorization: Bearer %s\n' "$(cat token.txt)" > auth.header   # curl -H @file: not on the command line
+curl -s --cacert root.pem -H @auth.header https://127.0.0.1:8443/api/v1/authority
+```
+
+Roles are cumulative: `read` (every `GET`), `operator` (requests, revocation, EST accounts, SCEP challenges, ACME
+accounts and EAB keys), `admin` (private keys, federation, and anything about a CA certificate). `h42pki token
+list|show|revoke` manage them; a revoked or expired token gets `401` at once. In `/docs`, the **Authorize** button
+takes the token.
+
 Issue a TLS server certificate from a CSR:
 
 ```bash
@@ -64,9 +80,11 @@ openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
   -keyout leaf.key -out leaf.csr -subj "/CN=www.home42.test" \
   -addext "subjectAltName=DNS:www.home42.test"
 jq -n --rawfile csr leaf.csr '{csr_pem: $csr, profile: "tls_server"}' \
-  | curl -s --cacert root.pem -H 'content-type: application/json' -d @- https://127.0.0.1:8443/api/v1/requests
+  | curl -s --cacert root.pem -H @auth.header -H 'content-type: application/json' -d @- \
+    https://127.0.0.1:8443/api/v1/requests
 # -> {"status": "issued", "certificate_id": "…", …}
-curl -s --cacert root.pem -o leaf.pem https://127.0.0.1:8443/api/v1/certificates/<certificate_id>.pem
+curl -s --cacert root.pem -H @auth.header -o leaf.pem \
+  https://127.0.0.1:8443/api/v1/certificates/<certificate_id>.pem
 openssl verify -CAfile root.pem leaf.pem
 ```
 
@@ -160,7 +178,10 @@ the ports). With `H42_PKI_HTTP_ENABLED=false` and `H42_PKI_HTTPS_ENABLED=false` 
 (idle mode, for example an offline root) and stays usable through `podman exec`. A CA created with `--crl` or
 `--ocsp` refuses idle mode: an offline root is created without them.
 
-The admin API has no authentication yet: keep the ports on `127.0.0.1` or on an internal network.
+Create the first admin token inside the container: `podman exec h42pki h42pki token create --name me --role admin`.
+The admin API can be exposed beyond `127.0.0.1`; an internal network, HTTPS end to end and tokens with the smallest
+role (and an expiry) remain recommended. Public endpoints are rate limited and request bodies are bounded
+([ADR-0021](docs/adr/0021-limitation-de-debit-et-limites-des-entrees.md)).
 
 ### Hierarchy
 

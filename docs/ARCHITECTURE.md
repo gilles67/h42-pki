@@ -193,10 +193,10 @@ erDiagram
 
 Toutes les tables ont `id` (UUID), `created_at`, `updated_at` (UTC aware).
 
-> **État d'implémentation (phase 6).** Les tables `PrivateKey`, `Authority`, `Profile`, `Certificate`,
+> **État d'implémentation (phase 7, lot 7a).** Les tables `PrivateKey`, `Authority`, `Profile`, `Certificate`,
 > `CertificateRequest`, `FederationInvitation`, `Crl`, `EnrollmentCredential`, `ScepTransaction`, `ScepNonce`,
-> `AcmeNonce`, `AcmeAccount`, `AcmeOrder`, `AcmeAuthorization`, `AcmeChallenge`, `AuditLog`, `Setting` et
-> `SettingsRevision` existent (`src/h42pki/models/`). Les champs marqués *(plus tard)* ne sont pas encore
+> `AcmeNonce`, `AcmeAccount`, `AcmeOrder`, `AcmeAuthorization`, `AcmeChallenge`, `AdminToken`, `AuditLog`, `Setting`
+> et `SettingsRevision` existent (`src/h42pki/models/`). Les champs marqués *(plus tard)* ne sont pas encore
 > implémentés.
 > Les clés étrangères pointent toujours « vers le bas » (Certificate → Authority / PrivateKey / Profile,
 > CertificateRequest → Profile / Certificate) : pas de cycle (B27).
@@ -313,8 +313,15 @@ caractères base64url), `secret_hash` (EST : scrypt N 2^15 r 8 p 3, sel par comp
 (EAB seulement : clé HMAC de 256 bits **scellée par le keystore**, relue pour vérifier un MAC), `status`
 (`active|disabled`), `expires_at`, `description`, `created_by`, `last_used_at`, `max_uses` (SCEP et EAB : 1 par
 défaut, `null` = réutilisable) et `use_count`. **Pas de restriction de profil** : tout profil non désactivé.
+Depuis le lot 7a (ADR-0021), le blocage temporaire d'un compte EST ou d'un challenge SCEP est stocké sur la ligne :
+`failed_attempts`, `last_failure_at` et `locked_until`.
 `AcmeAccount.eab_credential` (FK, `SET_NULL`) garde la clé EAB d'un compte ; `AcmeOrder.replaces` (FK →
 `Certificate`, `SET_NULL`) le certificat qu'une commande remplace (ARI).
+
+**`AdminToken`** — jetons de l'API d'administration (ADR-0022, lot 7a) : `name` (unique, `[a-z0-9-]`, 64 au
+plus), `role` (`read|operator|admin`), `prefix` (`h42adm_` + 6 caractères, pour reconnaître un jeton),
+`token_hash` (SHA-256, unique, jamais renvoyé), `created_by`, `expires_at` (facultatif), `last_used_at` (au plus
+une écriture par minute), `revoked_at`. Le jeton lui-même n'est stocké nulle part.
 
 **`AuditLog`** — `timestamp`, `actor`, `action`, `object_type`, `object_id`, `details` (JSON, sans secret) ;
 `source_ip` *(plus tard)*. Actions enregistrées : `private_key.generate`, `private_key.delete`, `authority.init`,
@@ -328,10 +335,11 @@ défaut, `null` = réutilisable) et `use_count`. **Pas de restriction de profil*
 `scep.challenge.create|disable|enable|delete|use`, `scep.enroll`, `scep.renew`, depuis la phase 6
 `acme.account.create|update|deactivate|key_change`, `acme.eab.create|disable|enable|delete|use`,
 `acme.order.create` (avec `replaces`), `acme.challenge.respond|validate`,
-`acme.order.finalize` (avec `insecure_skip_validation`, aussi dans `certificate.issue` en mode lab), dans la même
-transaction que l'opération. Acteur : `anonymous` pour l'API jusqu'à
-l'authentification (ADR-0008), `cli` pour la ligne de commande, `system` pour la synchronisation des profils et les
-tâches planifiées.
+`acme.order.finalize` (avec `insecure_skip_validation`, aussi dans `certificate.issue` en mode lab), depuis le
+lot 7a `admin.token.create|revoke`, `est.account.locked|unlock`, `scep.challenge.locked|unlock` et
+`ratelimit.exceeded` (une fois par période et par clé, ADR-0021), dans la même transaction que l'opération.
+Acteur : `token:<nom>` pour l'API (ADR-0022), `cli` pour la ligne de commande, `system` pour la synchronisation des
+profils, les tâches planifiées et les blocages.
 
 **`Setting`** — configuration de l'instance (ADR-0011). Une ligne par réglage **modifié** : `key` (`section.nom`),
 `value` (texte JSON : un réglage peut être une simple chaîne, un nombre ou `null`), `updated_at`, `updated_by`. Les
@@ -508,13 +516,24 @@ chaque requête ; un middleware ASGI (`api/listener.py`) laisse passer en HTTP `
 | `/scep[/{profil}]` (`pkiclient.exe` accepté) | oui | oui | challenge SCEP dans le CSR, ou certificat signataire émis par l'AC (renouvellement, `GetCert`, `GetCRL`) | CMS (`application/x-pki-message`, `application/x-x509-ca-ra-cert`), erreurs HTTP en texte brut ; **désactivé par défaut** (`scep.enabled`, 404) — **implémenté (phase 5)**, `docs/protocols/scep.md` |
 | `/.well-known/est/[{profil}/]...` | **non** | oui | certificat client (mTLS facultatif, revérifié) ou Basic ; aucune pour `cacerts`, `csrattrs` | PKCS#10 / PKCS#7 base64, erreurs en texte brut ; **désactivé par défaut** (`est.enabled`, 404) — **implémenté (phase 4)**, `docs/protocols/est.md` |
 | `/acme/[{profil}/]...` | **non** | oui | JWS (RFC 8555) : compte ouvert à tous ou avec EAB (`acme.require_eab`), défis http-01 / dns-01 ; `keyChange` ; `renewal-info/{certID}` sans JWS (ARI, RFC 9773) | `application/jose+json`, problèmes ACME, chaîne `application/pem-certificate-chain` ; **désactivé par défaut** (`acme.enabled`, 404) — **implémenté (phase 6)**, `docs/protocols/acme.md` |
-| `/api/v1/federation/...` | **non** | oui | `enroll` : jeton d'invitation ; le reste : aucune avant la release | JSON — **implémenté (phase 2)**, `docs/protocols/federation.md` §3 |
-| `/api/v1/...`, `/docs`, `/openapi.json` | **non** | oui | aucune avant la release (ADR-0008), puis jeton d'API (Bearer) | JSON |
-| `/metrics` | à définir | à définir | réseau privé | Prometheus — phase 7 |
+| `/api/v1/federation/...` | **non** | oui | `enroll` : jeton d'invitation ; le reste : jeton d'admin, rôle `read` (lecture) ou `admin` (ADR-0022) | JSON — **implémenté (phase 2)**, `docs/protocols/federation.md` §3 |
+| `/api/v1/...` | **non** | oui | jeton d'admin (`Authorization: Bearer h42adm_…`) et rôle minimal par route (ADR-0022) | JSON |
+| `/docs`, `/openapi.json` | **non** | oui | aucune (schéma seul, schéma de sécurité `AdminToken` déclaré) | HTML, JSON |
+| `/metrics` | à définir | à définir | réseau privé | Prometheus — évolutions futures |
+
+**Authentification (ADR-0022, lot 7a).** Toute route `/api/v1` exige un jeton créé par `h42pki token create` :
+même `401` (`WWW-Authenticate: Bearer`) pour un jeton absent, inconnu, expiré ou révoqué ; `403` pour un rôle
+insuffisant ; `429` au-delà de `server.auth_failures_per_minute` échecs par adresse. Rôles cumulatifs : `read` pour
+tout `GET` ; `operator` pour les écritures du tableau ci-dessous ; `admin` pour `/api/v1/private-keys` (`POST`,
+`DELETE`), la gestion de la fédération, et tout ce qui touche un certificat d'AC (demande ou approbation `sub_ca`,
+révocation du certificat d'une AC). Un test d'inventaire refuse toute route sans rôle déclaré.
+
+**Taille des requêtes (ADR-0021).** Un corps plus grand que `server.max_request_bytes` reçoit un `413`
+`problem+json` sur toutes les routes, sans être lu (`Content-Length`), ou dès le dépassement (corps par morceaux).
 
 **API d'administration implémentée (phase 1.1).** Schémas écrits à la main (`extra="forbid"`, snake_case), aucune
 réponse ne contient de clé privée ; toutes les erreurs en `application/problem+json` (RFC 9457) : 404 objet inconnu,
-409 conflit, 422 requête invalide (les erreurs de validation ajoutent une extension `errors` : `loc`, `msg`, `type`,
+401 sans jeton valide, 403 rôle insuffisant, 409 conflit, 422 requête invalide (les erreurs de validation ajoutent une extension `errors` : `loc`, `msg`, `type`,
 jamais la valeur soumise), 503 sans AC active, 500 si une clé stockée ne peut pas être déchiffrée. Les erreurs de
 routage (404 route inconnue, 405 méthode non permise, avec l'en-tête `Allow`) sont aussi en `problem+json` (B46). Le schéma
 `Problem` est déclaré dans l'OpenAPI pour 404, 409, 422 et 503 (`/openapi.json` ne contient plus
@@ -527,7 +546,7 @@ routage (404 route inconnue, 405 méthode non permise, avec l'en-tête `Allow`) 
 | DELETE | `/api/v1/private-keys/{id}` | 204, 404, 409 (clé utilisée par un certificat ou une AC) |
 | GET | `/api/v1/authority` | AC locale courante : `name`, `status`, `mode` (`root` / `subordinate`), `parent` (nom, sujet, empreinte, URL), `certificate_id`, `subject_dn`, `sha256_fingerprint`, dates, `path_length`, `key_algorithm`, `public_base_url`, `crl_enabled`, `ocsp_enabled` ; 404 si aucune |
 | GET | `/api/v1/profiles` · `/api/v1/profiles/{name}` | profils (lecture seule ; 405 en écriture), avec `enabled` et `internal` |
-| GET | `/api/v1/config` | `{items: [{key, value, default, origin, level, listeners, description, updated_at, updated_by}]}` : réglages effectifs ; 405 en écriture, qui se fait par la CLI jusqu'à l'authentification (ADR-0011) |
+| GET | `/api/v1/config` | `{items: [{key, value, default, origin, level, listeners, description, updated_at, updated_by}]}` : réglages effectifs ; 405 en écriture, qui se fait par la CLI (ADR-0011) |
 | POST | `/api/v1/requests` `{csr_pem, profile, validity_days?}` | 201, `status` = `issued` (avec `certificate_id`) ou `pending` ; 422 si le profil refuse la demande, est désactivé ou interne ; 503 sans AC active |
 | GET | `/api/v1/requests` (`?status=`) · `/api/v1/requests/{id}` | demandes, avec `validity_truncated` et `ignored_extensions` |
 | POST | `/api/v1/requests/{id}/approve` · `/api/v1/requests/{id}/reject` `{reason}` | décision manuelle ; 409 si déjà décidée, ou approbation d'un profil désactivé |
@@ -538,10 +557,11 @@ routage (404 route inconnue, 405 méthode non permise, avec l'en-tête `Allow`) 
 | POST | `/api/v1/est/accounts` `{username, password?, expires_at?, description?}` | 201 `{account, password}` (`password` seulement s'il a été généré, montré une fois) ; 409 nom pris ; 422 |
 | GET | `/api/v1/est/accounts` · `/api/v1/est/accounts/{username}` | comptes EST, jamais de secret |
 | POST | `/api/v1/est/accounts/{username}/disable` · `/enable` · `/password` `{password?}` | compte ; nouveau mot de passe renvoyé seulement s'il est généré |
+| POST | `/api/v1/est/accounts/{username}/unlock` | compte débloqué (blocage après échecs, ADR-0021) ; `locked_until` figure dans chaque compte |
 | DELETE | `/api/v1/est/accounts/{username}` | 204 |
 | POST | `/api/v1/scep/challenges` `{max_uses?, expires_in_hours?, description?}` | 201 `{challenge, details}` (challenge montré une fois ; `max_uses` absent = 1, `null` = réutilisable) |
 | GET | `/api/v1/scep/challenges` · `/api/v1/scep/challenges/{id}` | challenges SCEP, jamais de secret |
-| POST | `/api/v1/scep/challenges/{id}/disable` · `/enable` | challenge |
+| POST | `/api/v1/scep/challenges/{id}/disable` · `/enable` · `/unlock` | challenge (`unlock` : blocage après échecs, ADR-0021) |
 | DELETE | `/api/v1/scep/challenges/{id}` | 204 |
 | GET | `/api/v1/acme/accounts` · `/api/v1/acme/accounts/{id}` | comptes ACME `{id, status, contact, jwk_thumbprint, key_type, orders, tos_agreed_at, created_at, updated_at}` |
 | POST | `/api/v1/acme/accounts/{id}/deactivate` | compte désactivé (définitif) ; les comptes indiquent `eab_kid` |
@@ -553,11 +573,12 @@ routage (404 route inconnue, 405 méthode non permise, avec l'en-tête `Allow`) 
 | GET | `/api/v1/certificates/{id}/chain.pem` | certificat puis émetteurs jusqu'à la racine incluse (`application/x-pem-file`) |
 | GET | `/api/v1/certificates/{id}.pem` | `application/x-pem-file` |
 | GET | `/api/v1/certificates/{id}.crt` | `application/pkix-cert` (DER) |
+| GET | `/api/v1/rate-limits` | `{entries: [{category, key, capacity, period_seconds, remaining, retry_after, locked_until}], locked_credentials: [{kind, identifier, failed_attempts, locked_until}]}` : compteurs en mémoire du processus et blocages en base (ADR-0021) |
 
 **Supprimés au lot 5a** (ADR-0010) : `POST /api/v1/certificates` et `POST /api/v1/certificates/{id}/self-sign`
 (404/405). Une AC racine se crée par `h42pki authority init`.
 
-**À venir** : jetons d'API (avant la release, ADR-0008).
+Les jetons ne se gèrent pas par l'API : `h42pki token create|list|show|revoke` seulement (ADR-0022).
 
 **TLS et mTLS (ADR-0012, validé par l'expérience `docs/spikes/2026-11-tls-launcher.md`).**
 - Le listener HTTPS termine TLS lui-même (TLS 1.2 minimum) avec le certificat `service_tls` de l'AC (ADR-0013).
@@ -570,6 +591,9 @@ routage (404 route inconnue, 405 méthode non permise, avec l'en-tête `Allow`) 
   `server.client_trust_anchors`, EKU compatible avec `clientAuth`.
 - Uvicorn tourne **sans** en-têtes de proxy (`proxy_headers=False`) : l'adresse du client est celle du pair TCP, ce
   qui empêche un client de se faire passer pour un proxy de confiance avec `X-Forwarded-For`.
+- **Adresse du client pour les limites** (`api/client_ip.py`, ADR-0021) : le pair TCP ; si ce pair est dans
+  `H42_PKI_TRUSTED_PROXIES`, le premier saut non fiable de `X-Forwarded-For` lu de droite à gauche (même règle de
+  confiance que `Client-Cert`). Pour tout autre client, l'en-tête est ignoré. En IPv6, la clé est le `/64`.
 - **Reverse-proxy facultatif** : si `H42_PKI_TRUSTED_PROXIES` est renseigné, un certificat client transmis par un
   proxy dans l'en-tête `Client-Cert` (RFC 9440) est accepté depuis ces réseaux seulement ; le proxy doit supprimer
   tout en-tête entrant du même nom. Vide (par défaut) : l'en-tête est ignoré. Un certificat reçu ainsi est vérifié
@@ -611,10 +635,11 @@ par les commandes qui n'en ont pas besoin.
 ### 7.2 Réglages en base
 
 Table `Setting` (§4.2) ; seules les valeurs modifiées y sont écrites, les défauts restent dans le code. Écriture par
-la CLI seulement jusqu'à l'authentification de l'API (`h42pki config show|get|set|unset` ; la valeur est lue en
+la CLI seulement (`h42pki config show|get|set|unset` ; la valeur est lue en
 JSON, ou prise comme texte si ce n'est pas du JSON), lecture par `GET /api/v1/config`. Les services relisent la base
 à chaque usage (pas de cache) ; le lanceur relit le compteur `SettingsRevision` toutes les 5 secondes pour appliquer
-ce qui le concerne. Chaque réglage déclare son niveau d'application :
+ce qui le concerne. Seule exception à la relecture : `server.max_request_bytes` est lu dans ce cache du lanceur,
+pour ne pas interroger la base à chaque requête HTTP (ADR-0021). Chaque réglage déclare son niveau d'application :
 
 - `hot` : immédiat, sans coupure ;
 - `listener` : le lanceur redémarre seulement le listener concerné (coupure brève de ce port) ;
@@ -632,7 +657,7 @@ ce qui le concerne. Chaque réglage déclare son niveau d'application :
 | `logging.level` | `info` | hot | 1.1 |
 | `logging.format` | `text` | process | 1.1 |
 | `database.pool_size` | défaut Tortoise (ignoré en SQLite) | process | 1.1 |
-| `keystore.backend` | `software` | process | phase 7 |
+| `keystore.backend` | `software` | process | évolutions futures (PKCS#11) |
 | `crl.validity_hours` / `crl.regenerate_before_hours` | 168 (≤ 8784) / 48 (< validité) | hot | 3 |
 | `ocsp.response_validity_hours` | 24 (≤ 168), jamais au-delà du `next_update` de la CRL | hot | 3 |
 | `est.enabled` / `est.default_profile` / `est.retry_after_seconds` | `false` (404 partout) / `""` (label requis) / 60 | hot | 4 |
@@ -643,6 +668,13 @@ ce qui le concerne. Chaque réglage déclare son niveau d'application :
 | `acme.retry_after_seconds` / `acme.nonce_lifetime_minutes` / `acme.authorization_lifetime_hours` / `acme.order_lifetime_hours` | 60 / 60 / 168 / 168 | hot | 6 |
 | `acme.dns_resolvers` | `[]` (résolveurs du système ; `IP[:port]`) | hot | 6 |
 | `acme.require_eab` / `acme.ari_retry_after_hours` | `false` (un nouveau compte exige une EAB ; les comptes existants continuent) / 6 | hot | 6b |
+| `server.max_request_bytes` / `server.auth_failures_per_minute` | 131072 (1 Kio à 16 Mio ; `413` au-delà) / 10 (par adresse ; `429` au-delà) | hot | 7a |
+| `est.auth_attempts_per_minute` / `est.lockout_threshold` / `est.lockout_minutes` | 30 (par adresse) / 5 / 15 | hot | 7a |
+| `scep.pki_operations_per_minute` / `scep.challenge_lockout_threshold` / `scep.challenge_lockout_minutes` | 60 (par adresse) / 5 / 15 | hot | 7a |
+| `acme.new_accounts_per_hour` / `acme.new_orders_per_hour` / `acme.max_pending_authorizations` / `acme.failed_validations_per_hour` / `acme.max_concurrent_validations` | 20 (par adresse) / 100 (par compte) / 100 (par compte, en base) / 30 (par compte) / 10 (global, attente) | hot | 7a |
+| `acme.validation_allowed_networks` / `acme.validation_denied_networks` | `[]` (tout) / `[]` ; CIDR validés à l'écriture | hot | 7a |
+| `acme.http01_connect_timeout_seconds` / `acme.http01_timeout_seconds` / `acme.dns01_timeout_seconds` | 5 / 10 / 10 | hot | 7a |
+| `ocsp.nonce_requests_per_minute` | 60 (par adresse ; au-delà, réponse du cache sans nonce) | hot | 7a |
 
 Les ancres des certificats clients EST sont celles de `server.client_trust_anchors` (plus les AC locales) : il n'y a
 pas de réglage `est.client_trust_anchors`.
@@ -667,15 +699,15 @@ changent plus (ADR-0017) ; il n'y a donc ni CRL delta, ni réglage `ocsp.enabled
   data, algorithm)` (RSA PKCS#1 v1.5), utilisés avec la seule clé du RA, toute erreur ramenée à `KeyOperationFailed` sans
   détail ; `seal(data)` / `open(sealed)` (AES-256-GCM, clé dérivée de la passphrase par scrypt, sel et nonce par
   message, préfixe `h42seal1`) pour les données à relire (CSR SCEP).
-- **À venir** (ADR-0004, phase 7) : `generate(algorithm, purpose)`, signature des certificats et CRL par
+- **À venir** (ADR-0004, évolutions futures) : `generate(algorithm, purpose)`, signature des certificats et CRL par
   `sign(key_ref, …)`, `public_key(key_ref)`. `load()` n'aura pas d'équivalent PKCS#11.
 - **Backend logiciel (v1)** : `SoftwareKeyStore`, PKCS#8 DER chiffré (`BestAvailableEncryption`) avec la passphrase
   du conteneur, stocké en base ; génération, chiffrement et déchiffrement dans des threads (`asyncio.to_thread`).
   La passphrase ne réside qu'en mémoire, n'apparaît ni dans les `repr` ni dans les messages d'erreur.
-- **Backend PKCS#11 (phase 7)** : OpenSC et `PyKCS11` iront dans une variante `-pkcs11` de l'image (§9) et dans l'extra `pkcs11` du paquet. **Risque identifié** : `cryptography`
+- **Backend PKCS#11 (évolutions futures)** : OpenSC et `PyKCS11` iront dans une variante `-pkcs11` de l'image (§9) et dans l'extra `pkcs11` du paquet. **Risque identifié** : `cryptography`
   n'accepte pas d'objet clé externe pour `CertificateBuilder.sign()` / `CertificateRevocationListBuilder.sign()` /
   `OCSPResponseBuilder.sign()`. Il faudra soit construire le TBS avec `asn1crypto`/`pyasn1` et y injecter la signature
-  produite par le jeton, soit utiliser une bibliothèque tierce. **Spike obligatoire avant la phase 7**
+  produite par le jeton, soit utiliser une bibliothèque tierce. **Spike obligatoire avant ce backend**
   (cf. ADR-0004). C'est la raison pour laquelle toute signature passe par `keystore` dès la v1.
 
 ### 8.2 Clés de service
@@ -684,7 +716,8 @@ Pour limiter l'usage de la clé de l'AC :
 
 - **OCSP** : **pas de répondeur délégué** (ADR-0017). Les réponses sont signées par la clé de l'AC ; pour limiter
   son usage, les réponses sans nonce sont mises en cache (mi-validité, statut inchangé). Une requête avec nonce
-  provoque une signature (B54). Avec PKCS#11 (phase 7), un répondeur délégué pourra revenir (ADR-0004).
+  provoque une signature, dans la limite de `ocsp.nonce_requests_per_minute` par adresse ; au-delà, le nonce est
+  ignoré et la réponse vient du cache (ADR-0021, B54 fermé). Avec PKCS#11 (évolutions futures), un répondeur délégué pourra revenir (ADR-0004).
 - **Clés `serverkeygen`** (EST, ADR-0018) : générées par le keystore à l'émission, remises une fois au client,
   copie chiffrée conservée et supprimable (`DELETE /api/v1/certificates/{id}/private-key`), jamais relue.
   `KeyStore.export_for_enrollment` est le seul export en clair du keystore. Risque : la base et la passphrase donnent
@@ -716,7 +749,7 @@ Règle : une AC n'émet pas de certificat dont `not_after` dépasse le sien (la 
 
 | Canal | Mécanisme |
 |---|---|
-| API admin | **aucune jusqu'à la première release (ADR-0008)** ; ensuite jetons Bearer (hachés en base, portée `admin` / `operator` / `read`), créés par CLI. HTTPS seulement (depuis la phase 1.1). Configuration en écriture par la CLI seulement d'ici là (ADR-0011) |
+| API admin | jetons Bearer `h42adm_…` (SHA-256 en base, montrés une fois, expiration facultative, révocables), rôle `read` / `operator` / `admin` (cumulatifs), créés par la CLI seulement (ADR-0022) ; échecs limités par adresse (ADR-0021). HTTPS seulement (ADR-0012). Configuration en écriture par la CLI seulement (ADR-0011). La CLI n'est pas authentifiée : elle suppose l'accès au conteneur |
 | Fédération | invitation à usage unique créée sur la mère, sans secret long terme ; la fille vérifie la mère par la chaîne de la hiérarchie et par l'empreinte épinglée ; pas de mTLS entre conteneurs en v1 (ADR-0003) |
 | EST | **désactivé par défaut** (`est.enabled`) ; certificat client lu dans la connexion TLS (mTLS facultatif, ADR-0012) ou via un proxy de confiance (`Client-Cert`), revérifié par l'application (B45) ; sinon HTTP Basic sur un compte `EnrollmentCredential` (scrypt, sans restriction de profil) ; réenrôlement par certificat seulement (ADR-0018) |
 | SCEP | **désactivé par défaut** (`scep.enabled`) ; challenge généré par le serveur (`<ID>-<SECRET>`, SHA-256, à usage limité ou réutilisable, expiration facultative, tout profil) dans le `challengePassword` du CSR ; renouvellement (`RenewalReq`, ou `PKCSReq` sans challenge) signé par un certificat valide de l'AC, même sujet (ADR-0019) |
@@ -730,16 +763,20 @@ Docker reste compatible (ADR-0016).
 
 - **Image** : `python:3.13-slim` (ADR-0014), installation via `uv`, utilisateur non-root, un seul volume `/data`
   (la base, qui contient aussi la configuration). OpenSC/pcscd seulement dans une variante `-pkcs11` de l'image
-  (phase 7).
+  (évolutions futures).
 - **Processus** : `h42pki serve`, le lanceur maison (ADR-0012), un seul processus. Il démarre le listener HTTP,
   puis le listener HTTPS dès que l'AC a son certificat `service_tls`, et les tâches planifiées. Granian n'est plus
   utilisé.
 - **Ports** : 8080 (HTTP) et 8443 (HTTPS) dans le conteneur, publiés par exemple par
   `-p 127.0.0.1:8080:8080 -p 127.0.0.1:8443:8443`. Chacun peut être désactivé. En rootless, les ports hôte < 1024
   demandent d'abaisser `net.ipv4.ip_unprivileged_port_start` (ou un redirecteur devant).
+- **Exposition** : depuis le lot 7a, l'API d'administration exige un jeton (ADR-0022) et les points d'entrée
+  publics sont limités (ADR-0021). Le service **peut donc être exposé** au-delà de `127.0.0.1`. On recommande
+  toujours un réseau interne, HTTPS de bout en bout, et des jetons au rôle le plus petit utile, avec une expiration.
+  Le premier jeton se crée dans le conteneur : `podman exec pki-int h42pki token create --name admin --role admin`.
 - **Moteur** : Podman rootless (ADR-0016). Image construite avec `podman build --format docker` (sinon `HEALTHCHECK`
   est perdu), `loginctl enable-linger` pour l'utilisateur qui fait tourner les conteneurs. Déploiement durable :
-  unités systemd Quadlet, à documenter en phase 7.
+  unités systemd Quadlet, dans les évolutions futures.
 - **Mode « à vide »** : avec HTTP et HTTPS désactivés, le conteneur ne sert rien sur le réseau ; les tâches
   continuent et la CLI s'utilise par `podman exec`. Utile pour une racine hors ligne, **créée sans `--crl` ni
   `--ocsp`** : une AC avec révocation refuse ce mode (`h42pki serve` sort avec le code 2, ADR-0017).
@@ -764,7 +801,7 @@ Docker reste compatible (ADR-0016).
   dans `H42_PKI_SERVER_ALT_NAMES` pour que les conteneurs se joignent en HTTPS. Plus de reverse-proxy obligatoire ;
   un exemple avec proxy (`H42_PKI_TRUSTED_PROXIES`) pourra être fourni.
 - **Sauvegarde** : un fichier (la base SQLite) et la passphrase. La perte de la passphrase rend les clés
-  irrécupérables (à documenter dans un runbook d'exploitation, phase 7).
+  irrécupérables (à documenter dans un runbook d'exploitation : lot 7b pour la sauvegarde et la passphrase, évolutions futures pour le reste).
 
 ## 10. Choix techniques
 

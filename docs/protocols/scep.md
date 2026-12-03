@@ -69,6 +69,17 @@ autre destinataire, clé de contenu ou contenu indéchiffrable → le **même** 
 - **Retransmission** : même `transactionID` signé par la même **clé** (même avec un nouveau certificat auto-signé) →
   même réponse, sans nouvelle demande ; même `transactionID` et autre clé → `badRequest`. Un `senderNonce` déjà vu →
   `badRequest` (nonces purgés après 30 jours).
+- **Limites (ADR-0021, B58 fermé)** :
+  - `scep.pki_operations_per_minute` (60) `PKIOperation` par adresse, contrôlées **avant** tout déchiffrement RSA ;
+    au-delà, `429` en texte brut avec `Retry-After` (le message n'est pas encore lu, il n'y a donc pas de CertRep) ;
+  - **blocage d'un identifiant de challenge** : `scep.challenge_lockout_threshold` (5) secrets faux en
+    `scep.challenge_lockout_minutes` (15) bloquent l'identifiant 15 minutes. Un identifiant bloqué reçoit la même
+    réponse qu'un challenge faux (`FAILURE / badRequest`). Ce contrôle a lieu après le déchiffrement, puisque le
+    challenge est dans le CSR chiffré pour le RA, mais avant la comparaison et l'émission. Un secret juste remet le
+    compteur à zéro. Audit `scep.challenge.locked` ;
+  - un identifiant inconnu est bloqué de la même façon, en mémoire ;
+  - déblocage : `h42pki scep challenge unlock ID` ou `POST /api/v1/scep/challenges/{id}/unlock` (rôle `operator`),
+    audit `scep.challenge.unlock`.
 
 ## 4. Implémentation
 
@@ -101,9 +112,12 @@ Texte `<ID>-<SECRET>` (8 + 1 + 32 caractères `A-Z0-9`), généré par le serveu
 | créer (usage unique par défaut) | `POST` `{max_uses, expires_in_hours, description}` → `201` `{challenge, details}` | `create [--reusable \| --max-uses N] [--expires-in-hours H] [--description …]` |
 | lister, voir | `GET`, `GET /{id}` | `list`, `show ID` |
 | désactiver, réactiver | `POST /{id}/disable`, `POST /{id}/enable` | `disable ID`, `enable ID` |
+| débloquer (après des échecs, ADR-0021) | `POST /{id}/unlock` | `unlock ID` |
 | supprimer | `DELETE /{id}` | `delete ID` |
 
-La CLI écrit le challenge seul sur la sortie standard (le reste sur l'erreur standard).
+La CLI écrit le challenge seul sur la sortie standard (le reste sur l'erreur standard). L'API exige un jeton
+d'admin : rôle `read` pour lire, `operator` pour le reste (ADR-0022). `list` affiche l'état `locked`, `show` la fin
+du blocage.
 
 ## 6. Clients
 
@@ -130,5 +144,6 @@ dans le CSR (`challengePassword` de `openssl req`), jamais sur une ligne de comm
   `GetCACaps`, `GetCACert`, `PKCSReq` automatique et manuel (`PENDING` → `CertPoll`), challenges épuisés, expirés,
   désactivés, retransmissions, nonce rejoué, renouvellement valide / révoqué / expiré / autre sujet, `GetCert`,
   `GetCRL`, ancien RA après renouvellement, keystore espion (la clé de l'AC n'est jamais utilisée), journaux et audit
-  sans challenge.
+  sans challenge ; `test_scep_lockout.py` (identifiant bloqué : même réponse qu'un challenge faux, limite par adresse
+  avant tout déchiffrement, déblocage).
 - Interop : `deploy/scep-test.sh` avec `sscep` (enchaîné par `tests/interop/test_compose.py`).

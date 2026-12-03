@@ -82,8 +82,8 @@ Challenge : `pending → processing → valid | invalid`. Les statuts sont recal
 
 | Type | Vérification | Identifiants |
 |---|---|---|
-| `http-01` | `GET http://{id}/.well-known/acme-challenge/{token}` (port 80, `[v6]`), corps == `keyAuthorization` (espaces de fin tolérés) ; ≤ 10 redirections vers 80/443 ; 10 s ; 8 Kio | noms DNS, adresses IP |
-| `dns-01` | TXT `_acme-challenge.{nom}` contient `base64url(SHA256(keyAuthorization))`, résolveurs `acme.dns_resolvers` | noms DNS, jokers (seul défi) |
+| `http-01` | `GET http://{id}/.well-known/acme-challenge/{token}` (port 80, `[v6]`), corps == `keyAuthorization` (espaces de fin tolérés) ; ≤ 10 redirections vers 80/443 ; connexion `acme.http01_connect_timeout_seconds` (5 s) par saut, total `acme.http01_timeout_seconds` (10 s) ; 8 Kio ; politique réseau ci-dessous | noms DNS, adresses IP |
+| `dns-01` | TXT `_acme-challenge.{nom}` contient `base64url(SHA256(keyAuthorization))`, résolveurs `acme.dns_resolvers`, délai `acme.dns01_timeout_seconds` (10 s) | noms DNS, jokers (seul défi) |
 
 Pas de tls-alpn-01. Un joker `*.x` → autorisation sur `x` avec `wildcard: true`. Une adresse IP est refusée
 (`rejectedIdentifier`) si le profil n'admet pas les SAN `ip` (`tls_server` les admet).
@@ -94,6 +94,37 @@ Pas de tls-alpn-01. Un joker `*.x` → autorisation sur `x` avec `wildcard: true
 - **Mode lab** `acme.insecure_skip_validation` : aucun contrôle, défi `valid` et `lab_validated` ; refusé en
   production à l'écriture et au démarrage ; avertissement (journal, `/health`) et mention dans l'audit de l'émission.
 - Aucune restriction de domaines : risque accepté (ADR-0020).
+
+### Politique réseau des validations sortantes (ADR-0021)
+- **Tout est permis par défaut**, sauf ce qui est **toujours refusé** : boucle locale, adresses non spécifiées
+  (`0.0.0.0/8`, `::`), link-local (`169.254.0.0/16`, `fe80::/10`), multicast, diffusion, et **les adresses du
+  serveur lui-même** (lues dans `/proc/net/fib_trie` et `/proc/net/if_inet6`, plus `getaddrinfo(gethostname())`,
+  cache de 5 minutes). Une IPv4 mappée est jugée comme l'IPv4 qu'elle porte.
+- Réglages `hot` : `acme.validation_allowed_networks` (vide = tout) et `acme.validation_denied_networks`, en CIDR
+  validés à l'écriture (`h42pki config set acme.validation_denied_networks '["10.89.0.0/24"]'`).
+- **Pas de DNS rebinding** : à chaque saut, le nom est résolu une fois, les adresses refusées sont écartées, et la
+  connexion se fait à l'**adresse contrôlée** (IP littérale dans l'URL ; `Host` et SNI gardent le nom). Si la
+  première adresse ne répond pas, la suivante est essayée.
+- **Un refus est définitif** : défi `invalid` à la première tentative, sans nouvel essai ; `rejectedIdentifier` pour
+  un identifiant IP refusé, `connection` pour un nom qui ne résout que vers des adresses refusées ou une redirection
+  vers une adresse refusée. Le message ne cite jamais l'adresse interne. Un nom qui ne se résout pas donne `dns`.
+- Le **mode lab** ne fait aucune requête sortante : la politique ne le concerne pas, aucun réglage à ajuster.
+- La politique ne s'applique pas aux résolveurs de dns-01, choisis par l'exploitant.
+
+### Limites (ADR-0021, B60 fermé)
+Toutes en réglages `hot` ; au-delà, `429` `urn:ietf:params:acme:error:rateLimited` avec `Retry-After` :
+
+| Réglage | Défaut | Clé | Contrôle |
+|---|---|---|---|
+| `acme.new_accounts_per_hour` | 20 | adresse | à la **création** d'un compte seulement (retrouver un compte existant ne compte pas) |
+| `acme.new_orders_per_hour` | 100 | compte | `newOrder` |
+| `acme.max_pending_authorizations` | 100 | compte | `newOrder` : autorisations `pending` non expirées comptées en base, nouvelles comprises ; `Retry-After` 300 s |
+| `acme.failed_validations_per_hour` | 30 | compte | `newOrder` refusé tant que le compteur des défis devenus `invalid` est épuisé |
+| `acme.max_concurrent_validations` | 10 | global | au-delà, les validations **attendent** (le défi reste `processing`), rien n'est refusé |
+
+Un dépassement est audité une fois par période et par clé (`ratelimit.exceeded`). Les compteurs sont en mémoire
+(perdus au redémarrage) et visibles par `GET /api/v1/rate-limits`. Un client ACME bien écrit (lego, certbot)
+attend le `Retry-After` puis réessaie.
 
 ## 5. Finalisation, certificat, révocation
 
@@ -114,7 +145,8 @@ Pas de tls-alpn-01. Un joker `*.x` → autorisation sur `x` avec `wildcard: true
   (`valid|deactivated|revoked`), `contact` (`mailto:` seulement, 10 au plus), `tos_agreed_at`.
 - Ouverts à tous sauf si `acme.require_eab`. `onlyReturnExisting` ; compte existant → `200` + `Location` (même
   quand `acme.require_eab` est vrai : les comptes existants continuent).
-- Administration : `GET /api/v1/acme/accounts[/{id}]` (avec `eab_kid`), `POST /api/v1/acme/accounts/{id}/deactivate` ;
+- Administration (jeton d'admin : `read` pour lire, `operator` pour désactiver, ADR-0022) :
+  `GET /api/v1/acme/accounts[/{id}]` (avec `eab_kid`), `POST /api/v1/acme/accounts/{id}/deactivate` ;
   `h42pki acme account list|show|deactivate`. Audit `acme.account.create|update|deactivate|key_change`,
   `acme.order.create`, `acme.challenge.respond|validate`, `acme.order.finalize`, `acme.eab.*` (jamais de jeton, de
   nonce ni de clé HMAC).
@@ -179,6 +211,12 @@ Clés EAB : `EnrollmentCredential(kind = acme_eab)`, clé HMAC scellée dans `se
   (`app.state.acme_validation.checker`) : désactivé → 404, répertoires, comptes, nonces, commande → défi → finalize →
   chaîne, jokers et dns-01, IP, mode lab, approbation manuelle, `revokeCert` (CRL et OCSP), administration,
   `keyChange`, EAB et `acme.require_eab`, ARI et `replaces` (`tests/integration/test_acme_6b.py`) ;
-  http-01 réel contre un serveur HTTP local, dns-01 réel contre un serveur DNS local (`dnspython`).
+  http-01 réel contre un serveur HTTP local, dns-01 réel contre un serveur DNS local (`dnspython`) ; limites
+  (`tests/integration/test_acme_limits.py`) et politique réseau : boucle locale, réseaux réservés, listes autorisée
+  et refusée, redirection vers une adresse refusée, `Host` conservé et une seule résolution par saut, défi refusé
+  sans nouvel essai (`tests/integration/test_acme_validation_policy.py`, `tests/unit/core/test_networks.py`).
 - Interop : `deploy/acme-test.sh` (lego 5.8.1, certbot 5.10.0, pebble-challtestsrv 2.8.0), dont ARI (`lego run`),
-  `lego accounts keyrollover`, EAB avec lego et certbot.
+  `lego accounts keyrollover`, EAB avec lego et certbot ; depuis le lot 7a, un défi refusé par
+  `acme.validation_denied_networks` (`rejectedIdentifier`, une seule tentative) et une deuxième commande refusée
+  par `acme.new_orders_per_hour` = 1 (`rateLimited`, lego attend le `Retry-After` : le script l'arrête une fois le
+  refus constaté).

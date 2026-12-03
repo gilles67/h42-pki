@@ -54,7 +54,7 @@ Réalisée en cinq lots (1 à 5b) :
 **Reporté** :
 - édition des profils et profils non intégrés (avec l'authentification) ;
 - ✅ statut `expired` **persistant** (B34) et CDP / OCSP dans les certificats → faits en phase 3 ;
-- authentification de l'API d'administration → phase 7, lot 7a (ADR-0008) ;
+- ✅ authentification de l'API d'administration → faite en phase 7, lot 7a (ADR-0022, remplace ADR-0008) ;
 - ascendants dans `/ca/chain.pem` → phase 2 (fédération).
 
 ## Phase 1.1 — Socle d'exploitation — ✅ terminée (2026-11-22)
@@ -267,7 +267,7 @@ automatique à 47 jours en 2029.
 
 Objectif : une version déployable avec des données à conserver. Trois lots, dans l'ordre.
 
-### Lot 7a — Protection
+### Lot 7a — Protection ✅ (2026-12-03)
 
 - **Limitation de débit** (B54, B56, B58, B60) : compteurs en mémoire, limites en réglages `hot` ; blocage temporaire
   des comptes EST et des identifiants de challenge SCEP après plusieurs échecs ; limites ACME (`newAccount`,
@@ -279,6 +279,10 @@ Objectif : une version déployable avec des données à conserver. Trois lots, d
 - **Authentification de l'API d'administration** (B24) : jetons Bearer `h42adm_` hachés en base, rôles cumulatifs
   `read` / `operator` / `admin`, expiration facultative, révocation, premier jeton par `h42pki token create`, acteur
   `token:<name>` dans l'audit ; remplace l'ADR-0008.
+- Fait : ADR-0021 (limites, politique réseau des validations sortantes) et ADR-0022 (jetons et rôles) ; B24, B54,
+  B56, B58 et B60 fermés ; nouveaux bogues relevés : B62, B63, B64. Les scripts de `deploy/` créent leur jeton par la
+  CLI ; `deploy/acme-test.sh` vérifie un défi refusé par `acme.validation_denied_networks` et une commande refusée
+  par `acme.new_orders_per_hour`.
 
 ### Lot 7b — Données
 
@@ -291,7 +295,7 @@ Objectif : une version déployable avec des données à conserver. Trois lots, d
 
 ### Lot 7c — Finitions
 
-- Bogues B49, B59, B61.
+- Bogues B49, B59, B61, B62, B63 (B64 à décider).
 - Alerte d'expiration du certificat de l'AC.
 - Test de bout en bout d'une hiérarchie à trois niveaux.
 - Image non-root vérifiée et `pip-audit` en CI.
@@ -329,7 +333,8 @@ Non planifiées, sans ordre :
    sont pensés pour elle (2026-11-22).
 6. ~~Casse des champs JSON~~ → **snake_case** (ADR-0006, 2026-11-21).
 7. ~~Migrations~~ → aucune avant la première release (ADR-0007, 2026-11-21).
-8. ~~Authentification de l'API admin~~ → aucune avant la première release (ADR-0008, 2026-11-21).
+8. ~~Authentification de l'API admin~~ → aucune avant la première release (ADR-0008, 2026-11-21), puis jetons
+   Bearer et rôles cumulatifs au lot 7a (ADR-0022, 2026-12-03).
 9. ~~Fichier de configuration~~ → configuration en base, liste fermée de variables d'environnement (ADR-0011,
    2026-11-22).
 10. ~~Reverse-proxy obligatoire~~ → HTTP et HTTPS intégrés, proxy facultatif (ADR-0012, remplace ADR-0005,

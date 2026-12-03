@@ -54,7 +54,11 @@ ce choix sera revu (ADR-0004).
 - En-têtes pour GET (RFC 5019 §6.2) : `Cache-Control: max-age=<next_update − now>, public, no-transform,
   must-revalidate`, `Last-Modified`, `Expires`, `ETag` (SHA-256 de la réponse). POST, réponses avec nonce et erreurs :
   `Cache-Control: no-store`.
-- Une requête avec nonce provoque toujours une signature par la clé de l'AC (risque accepté, B54).
+- Une requête avec nonce provoque une signature par la clé de l'AC, dans la limite de
+  `ocsp.nonce_requests_per_minute` (60) par adresse (ADR-0021, B54 fermé). Au-delà, **le nonce est ignoré** : la
+  requête est traitée comme sans nonce (réponse du cache si elle est réutilisable, sinon une signature mise en
+  cache). Rien n'est refusé ; la RFC 8954 (§4) laisse le client accepter ou non une réponse sans nonce. Le
+  dépassement est audité une fois par minute et par adresse (`ratelimit.exceeded`).
 
 ## 5. Contrôle par une AC fille de son propre statut
 
@@ -80,7 +84,8 @@ ce choix sera revu (ADR-0004).
   `next_update` borné par la CRL ; vérification d'une réponse côté fille.
 - Intégration (`tests/integration/test_ocsp.py`) : POST et GET (base64 avec `/` et `+`, encodés ou non), cache
   réutilisé puis invalidé par une révocation (API et autre processus), régénération à mi-validité, en-têtes RFC 5019,
-  404 sans OCSP. `tests/integration/server/test_parent_check.py` : mère réelle en sous-processus (`good`, `revoked` puis
+  404 sans OCSP, nonce au-delà de `ocsp.nonce_requests_per_minute` (réponse identique à celle du cache, aucune
+  nouvelle signature, un seul audit). `tests/integration/server/test_parent_check.py` : mère réelle en sous-processus (`good`, `revoked` puis
   émission refusée, mère injoignable, mère sans OCSP).
 - Interop : `openssl ocsp -reqout` / `-reqin -respin` avec et sans nonce (`tests/interop/test_openssl.py`) ;
   `openssl ocsp -issuer -cert -url -CAfile` sur la hiérarchie Podman (`deploy/revocation-test.sh`).

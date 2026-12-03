@@ -47,13 +47,18 @@ sequenceDiagram
 
 | Méthode | Chemin (`/api/v1/federation`) | Auth | Réponse |
 |---|---|---|---|
-| POST | `/invitations` `{label?, path_length?, validity_days?, auto_approve?, expires_in_hours?}` | aucune (ADR-0008) | 201 `{invitation, token, parent_fingerprint, parent_url, effective_path_length, expires_at}` ; 422, 503 |
-| GET | `/invitations` · `/invitations/{id}` | aucune | sans jeton ; `status` `active\|used\|revoked\|expired` (calculé) |
-| DELETE | `/invitations/{id}` | aucune | 200, invitation révoquée ; 409 si utilisée ou déjà révoquée |
-| POST | `/enroll` `{csr_pem, name, public_base_url?}` | jeton | 201 `issued`, 202 `pending` + `Retry-After`, 200 si rejouée après un refus ; 401, 409 (nom pris), 422, 503 |
-| GET | `/enroll/{enrollment_id}` | jeton | 200 `{status, enrollment_id, certificate_pem, chain_pem, reason}` ; 401 |
-| GET | `/children` | aucune | AC filles |
-| POST | `/children/{name}/revoke` `{reason}` | aucune | 200 ; 404, 409 si déjà révoquée |
+| POST | `/invitations` `{label?, path_length?, validity_days?, auto_approve?, expires_in_hours?}` | jeton d'admin, rôle `admin` | 201 `{invitation, token, parent_fingerprint, parent_url, effective_path_length, expires_at}` ; 422, 503 |
+| GET | `/invitations` · `/invitations/{id}` | jeton d'admin, rôle `read` | sans jeton d'invitation ; `status` `active\|used\|revoked\|expired` (calculé) |
+| DELETE | `/invitations/{id}` | jeton d'admin, rôle `admin` | 200, invitation révoquée ; 409 si utilisée ou déjà révoquée |
+| POST | `/enroll` `{csr_pem, name, public_base_url?}` | jeton d'invitation | 201 `issued`, 202 `pending` + `Retry-After`, 200 si rejouée après un refus ; 401, 409 (nom pris), 422, 503 |
+| GET | `/enroll/{enrollment_id}` | jeton d'invitation | 200 `{status, enrollment_id, certificate_pem, chain_pem, reason}` ; 401 |
+| GET | `/children` | jeton d'admin, rôle `read` | AC filles |
+| POST | `/children/{name}/revoke` `{reason}` | jeton d'admin, rôle `admin` | 200 ; 404, 409 si déjà révoquée |
+
+Les jetons d'admin (`Authorization: Bearer h42adm_…`) sont décrits par l'ADR-0022 ; la fille n'en a jamais
+besoin, elle présente le jeton d'invitation (`h42fed_…`) dans le même en-tête. Une invitation refusée (`401`) compte
+comme un échec d'authentification de l'adresse du client : au-delà de `server.auth_failures_per_minute`, `429`
+(ADR-0021).
 
 `status` d'une inscription : `pending`, `issued`, `rejected`, `failed` (émission impossible après approbation).
 Les décisions passent par `/api/v1/requests/{id}/approve|reject` ; une demande expose `invitation_id` et `child_name`.
@@ -133,7 +138,10 @@ Tortoise est global au processus : une mère et une fille ne peuvent pas avoir c
 - `tests/unit/core/test_federation.py`, `test_chain.py` : jeton, contraintes, chaîne, certificat reçu.
 - `tests/integration/test_federation_api.py`, `test_cli_federation.py` : la mère dans le processus du test.
 - `tests/integration/test_subordinate.py` : la fille face à une mère simulée (réponses perdues, incohérentes, attente).
-- `tests/integration/server/test_federation.py` : **mère réelle en sous-processus, en HTTPS**, pilotée par son API ;
-  trois niveaux, avec une intermédiaire comme ancre épinglée.
+- `tests/integration/server/test_federation.py` : **mère réelle en sous-processus, en HTTPS**, pilotée par son API
+  avec un jeton d'admin créé par `h42pki token create` dans son conteneur simulé (ADR-0022) ; la fille s'inscrit sans
+  jeton d'admin ; trois niveaux, avec une intermédiaire comme ancre épinglée.
+- `tests/integration/test_admin_auth.py` : rôles des routes de fédération (inventaire), invitations refusées comptées
+  par adresse (`429`).
 - `tests/integration/server/test_parent_check.py` : contrôle du statut d'une fille face à une mère réelle.
 - `tests/interop/test_compose.py` : `deploy/bootstrap.sh` puis `deploy/revocation-test.sh` (Podman par défaut, ADR-0016).
