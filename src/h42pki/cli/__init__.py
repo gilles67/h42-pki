@@ -20,6 +20,7 @@ from h42pki.cli import (
     health,
     profile,
     request,
+    restore,
     scep,
     token,
 )
@@ -48,6 +49,7 @@ app.add_typer(token.app, name="token")
 app.add_typer(db.app, name="db")
 app.add_typer(backup.app, name="backup")
 app.command()(health.healthcheck)
+app.command()(restore.restore)
 
 HOSTNAME_REQUIREMENT = (
     "H42_PKI_SERVER_HOSTNAME (FQDN of the service, CN of its HTTPS certificate) is required"

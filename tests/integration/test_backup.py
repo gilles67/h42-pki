@@ -17,7 +17,9 @@ from h42pki.config import ENV_PREFIX, get_settings
 from h42pki.core.backups import BackupKind, backup_name
 from h42pki.db import config_for_url
 from h42pki.models import AuditLog
+from h42pki.server.lock import ServerLock, lock_path
 from h42pki.services.backup import create_backup, integrity, periodic_backup
+from h42pki.services.restore import _replace
 from h42pki.services.schema import apply_migrations
 from h42pki.services.settings import SettingsService
 from tests.cli_helpers import plain
@@ -225,3 +227,99 @@ async def test_disabled_automatic_backups(live: Path) -> None:
 
     assert await periodic_backup(_url(live)) is None
     assert not (live.parent / "backups").exists()
+
+
+# --- restore -------------------------------------------------------------------------------------
+
+
+def _token_names(database: Path) -> list[str]:
+    with sqlite3.connect(database) as db:
+        return [row[0] for row in db.execute("SELECT name FROM admin_token ORDER BY name")]
+
+
+def test_restore_puts_the_backup_back(with_ca: Path) -> None:
+    invoke("token", "create", "--name", "before", "--role", "read")
+    invoke("backup")
+    backup = _only_backup(with_ca)
+    invoke("token", "create", "--name", "after", "--role", "read")
+
+    restored = invoke("restore", str(backup))
+
+    assert restored.exit_code == 0, plain(restored)
+    assert _token_names(with_ca) == ["before"]
+    previous = [p for p in (with_ca.parent / "backups").iterdir() if p.name.startswith("pre-")]
+    assert len(previous) == 1 and previous[0].name.startswith("pre-restore-")
+    assert _token_names(previous[0]) == ["after", "before"]  # the replaced database, kept
+    assert f"the replaced database is kept in {previous[0]}" in plain(restored)
+    assert "certificates issued after the backup are unknown" in plain(restored)
+    with sqlite3.connect(with_ca) as db:
+        (actor, object_id) = db.execute(
+            "SELECT actor, object_id FROM audit_log WHERE action = 'db.restore'"
+        ).fetchone()
+    assert (actor, object_id) == ("cli", backup.name)
+    assert invoke("db", "status").exit_code == 0
+
+
+def test_restore_refused_while_the_server_runs(with_ca: Path) -> None:
+    invoke("backup")
+    lock = ServerLock(lock_path(with_ca))
+    assert lock.acquire()
+    try:
+        refused = invoke("restore", str(_only_backup(with_ca)))
+    finally:
+        lock.release()
+
+    assert refused.exit_code == 1 and "the server is running" in plain(refused)
+    assert not any(p.name.startswith("pre-restore") for p in (with_ca.parent / "backups").iterdir())
+
+
+def test_restore_refused_with_another_passphrase_or_a_newer_schema(
+    with_ca: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    invoke("backup")
+    backup = _only_backup(with_ca)
+    newer = backup.with_name("newer.sqlite3")
+    newer.write_bytes(backup.read_bytes())
+    with sqlite3.connect(newer) as copy:
+        copy.execute(
+            "INSERT INTO tortoise_migrations (app, name, applied_at) "
+            "VALUES ('models', '0999_future', '2030-01-01T00:00:00+00:00')"
+        )
+    before = with_ca.read_bytes()
+
+    future = invoke("restore", str(newer))
+    monkeypatch.setenv(f"{ENV_PREFIX}CA_PASSPHRASE", "another passphrase entirely")
+    get_settings.cache_clear()
+    wrong = invoke("restore", str(backup))
+
+    assert future.exit_code == 1 and "newer than this version" in plain(future)
+    assert wrong.exit_code == 1 and "not the passphrase of this backup" in plain(wrong)
+    assert with_ca.read_bytes() == before
+    assert sorted(p.name for p in backup.parent.iterdir()) == sorted([backup.name, newer.name])
+
+
+def test_restore_over_a_damaged_database(with_ca: Path) -> None:
+    invoke("backup")
+    backup = _only_backup(with_ca)
+    with_ca.write_bytes(b"\x00" * 4096)  # the reason to restore
+
+    restored = invoke("restore", str(backup))
+
+    assert restored.exit_code == 0, plain(restored)
+    assert "damaged: copied as is" in plain(restored)
+    assert integrity(with_ca) == "ok" and invoke("db", "status").exit_code == 0
+
+
+def test_replacement_drops_the_side_files_of_the_old_database(tmp_path: Path) -> None:
+    """A -wal left beside the restored file would be replayed into it."""
+    database, backup = tmp_path / "h42pki.sqlite3", tmp_path / "backup.sqlite3"
+    database.write_bytes(b"old")
+    backup.write_bytes(b"new")
+    for suffix in ("-wal", "-shm"):
+        (tmp_path / f"h42pki.sqlite3{suffix}").write_bytes(b"stale")
+
+    _replace(database, backup)
+
+    assert database.read_bytes() == b"new"
+    assert stat.S_IMODE(database.stat().st_mode) == 0o600
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["backup.sqlite3", "h42pki.sqlite3"]
