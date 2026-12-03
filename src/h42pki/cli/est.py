@@ -13,13 +13,14 @@ import typer
 from h42pki.cli._runtime import CLI_ACTOR, fail, print_table, run
 from h42pki.config import Settings
 from h42pki.models import CredentialStatus, EnrollmentCredential
+from h42pki.services.credentials import is_locked
 from h42pki.services.est_accounts import AccountSecret, EstAccountService
 
 app = typer.Typer(help="EST enrollment (RFC 7030).", no_args_is_help=True)
 account_app = typer.Typer(help="EST accounts (HTTP Basic).", no_args_is_help=True)
 app.add_typer(account_app, name="account")
 
-COLUMNS = ("USERNAME", "STATUS", "EXPIRES", "LAST USED", "DESCRIPTION")
+COLUMNS = ("USERNAME", "STATUS", "EXPIRES", "LAST USED", "LOCKED UNTIL", "DESCRIPTION")
 PasswordOption = Annotated[
     str | None,
     typer.Option(
@@ -55,7 +56,15 @@ def _rows(account: EnrollmentCredential) -> list[tuple[str, str]]:
         ("Description", account.description or "-"),
         ("Created", f"{_when(account.created_at)} by {account.created_by}"),
         ("Last used", _when(account.last_used_at)),
+        ("Locked until", _locked(account)),
     ]
+
+
+def _locked(account: EnrollmentCredential) -> str:
+    """End of a lockout still running, else "-" (ADR-0021)."""
+    if is_locked(account, datetime.now(UTC)):
+        return _when(account.locked_until)
+    return "-"
 
 
 def _print(rows: list[tuple[str, str]]) -> None:
@@ -105,6 +114,7 @@ def list_accounts() -> None:
                 account.status.value,
                 _when(account.expires_at),
                 _when(account.last_used_at),
+                _locked(account),
                 account.description or "-",
             )
             for account in run(operation)
@@ -156,6 +166,18 @@ def reset_password(
     secret = run(operation)
     typer.secho(f"Password of {secret.account.identifier} changed.", fg="green", err=True)
     _show_generated(secret)
+
+
+@account_app.command()
+def unlock(username: Annotated[str, typer.Argument(help="User name.")]) -> None:
+    """Release an account locked after repeated wrong passwords (it is released on its own after
+    est.lockout_minutes otherwise)."""
+
+    async def operation(settings: Settings) -> EnrollmentCredential:
+        return await EstAccountService().unlock(username, actor=CLI_ACTOR)
+
+    account = run(operation)
+    typer.secho(f"EST account {account.identifier} unlocked.", fg="green")
 
 
 @account_app.command()

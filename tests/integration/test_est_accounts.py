@@ -42,7 +42,7 @@ async def test_create_with_a_chosen_password(client: AsyncClient) -> None:
     )
     assert set(account) == {
         "username", "status", "expires_at", "description", "created_by", "created_at",
-        "last_used_at",
+        "last_used_at", "locked_until",
     }  # fmt: skip
     assert await EstAccountService().authenticate("router-01", PASSWORD) is not None
     stored = await EnrollmentCredential.get(identifier="router-01")

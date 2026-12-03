@@ -36,6 +36,10 @@ class EnrollmentCredential(TimestampedModel):
     description = fields.CharField(max_length=255, null=True)
     created_by = fields.CharField(max_length=128)
     last_used_at = fields.DatetimeField(null=True)
+    # Temporary lockout after repeated failures (EST passwords, SCEP challenges, ADR-0021).
+    failed_attempts = fields.IntField(default=0)
+    last_failure_at = fields.DatetimeField(null=True)
+    locked_until = fields.DatetimeField(null=True)
 
     class Meta:
         table = "enrollment_credential"

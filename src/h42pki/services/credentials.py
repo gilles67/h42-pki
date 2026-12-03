@@ -1,10 +1,16 @@
 """Usable and consumed credentials with a limited number of uses: SCEP challenges (ADR-0019) and
-ACME external account binding keys (ADR-0020)."""
+ACME external account binding keys (ADR-0020); temporary lockout after repeated failures of EST
+passwords and SCEP challenges (ADR-0021), stored on the credential."""
 
-from datetime import UTC, datetime
+import logging
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 
+from h42pki.core.rate_limit import LockoutState
 from h42pki.errors import Conflict
 from h42pki.models import CredentialStatus, EnrollmentCredential
+
+log = logging.getLogger(__name__)
 
 
 def is_usable(credential: EnrollmentCredential, now: datetime) -> bool:
@@ -29,3 +35,64 @@ async def consume_use(credential: EnrollmentCredential, what: str) -> int:
     if credential.max_uses is not None and credential.use_count + 1 > credential.max_uses:
         raise Conflict(f"the {what} is exhausted")  # pragma: no cover - checked before
     return credential.use_count + 1
+
+
+@dataclass(frozen=True)
+class LockoutPolicy:
+    """``threshold`` failures within ``duration`` lock a credential for ``duration``."""
+
+    threshold: int
+    duration: timedelta
+
+    @classmethod
+    def minutes(cls, threshold: int, minutes: int) -> "LockoutPolicy":
+        return cls(threshold, timedelta(minutes=minutes))
+
+
+def lockout_state(credential: EnrollmentCredential) -> LockoutState:
+    return LockoutState(
+        credential.failed_attempts, credential.last_failure_at, credential.locked_until
+    )
+
+
+def is_locked(credential: EnrollmentCredential, now: datetime) -> bool:
+    return lockout_state(credential).is_locked(now)
+
+
+async def record_failure(
+    credential: EnrollmentCredential, policy: LockoutPolicy, now: datetime
+) -> bool:
+    """One more failure, by a conditional update retried on a race; True if it locked now."""
+    for _ in range(5):
+        before = lockout_state(credential)
+        after = before.register_failure(
+            threshold=policy.threshold, duration=policy.duration, now=now
+        )
+        updated = await EnrollmentCredential.filter(
+            id=credential.id, failed_attempts=credential.failed_attempts
+        ).update(
+            failed_attempts=after.failures,
+            last_failure_at=after.last_failure_at,
+            locked_until=after.locked_until,
+        )
+        if updated:
+            credential.failed_attempts = after.failures
+            credential.last_failure_at = after.last_failure_at
+            credential.locked_until = after.locked_until
+            return after.newly_locked(before, now)
+        await credential.refresh_from_db(
+            fields=["failed_attempts", "last_failure_at", "locked_until"]
+        )
+    log.warning("failure of %r not counted: too many concurrent updates", credential)
+    return False
+
+
+async def clear_failures(credential: EnrollmentCredential) -> None:
+    """After a success, or an unlock: the counter starts again from zero."""
+    if credential.failed_attempts or credential.locked_until is not None:
+        await EnrollmentCredential.filter(id=credential.id).update(
+            failed_attempts=0, last_failure_at=None, locked_until=None
+        )
+        credential.failed_attempts = 0
+        credential.last_failure_at = None
+        credential.locked_until = None

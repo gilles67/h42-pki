@@ -47,10 +47,12 @@ from h42pki.services.client_auth import (
     VerifiedClient,
     verify_client_certificate,
 )
+from h42pki.services.credentials import LockoutPolicy
 from h42pki.services.est_accounts import EstAccountService
 from h42pki.services.issuance import IssuanceService
 from h42pki.services.profiles import ProfileService, spec_of
 from h42pki.services.publication import PublicationService
+from h42pki.services.rate_limit import Category, Limit, RateLimiter
 from h42pki.services.settings import SettingsService
 
 log = logging.getLogger(__name__)
@@ -189,6 +191,8 @@ class EstService:
         certificate: x509.Certificate | None,
         *,
         certificate_only: bool = False,
+        settings: EstSettings | None = None,
+        limiter: RateLimiter | None = None,
     ) -> Identity:
         """A verified client certificate (B45), else an EST account; 401 otherwise."""
         now = datetime.now(UTC)
@@ -204,10 +208,30 @@ class EstService:
         if certificate_only:
             raise EstUnauthorized("a valid client certificate issued by this CA is required")
         if basic is not None:
-            account = await EstAccountService().authenticate(*basic)
+            lockout = (
+                LockoutPolicy.minutes(settings.lockout_threshold, settings.lockout_minutes)
+                if settings is not None
+                else None
+            )
+            account = await EstAccountService().authenticate(
+                *basic, lockout=lockout, limiter=limiter
+            )
             if account is not None:
                 return Identity(f"est:{account.identifier}", account=account)
         raise EstUnauthorized("authentication required")
+
+    @staticmethod
+    async def check_attempt_rate(
+        basic: tuple[str, str] | None, settings: EstSettings, limiter: RateLimiter, client: str
+    ) -> None:
+        """A request with a Basic password counts for its address (each costs a scrypt)."""
+        if basic is not None:
+            await limiter.check(
+                Category.EST_AUTH,
+                client,
+                Limit.per_minute(settings.auth_attempts_per_minute),
+                what="EST authentication attempts from this address",
+            )
 
     # --- operations -----------------------------------------------------------------------
 

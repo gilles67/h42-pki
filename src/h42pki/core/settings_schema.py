@@ -304,6 +304,33 @@ class EstSettings(_Section):
         ge=1,
         le=3600,
     )
+    auth_attempts_per_minute: int = _setting(
+        30,
+        apply=ApplyLevel.HOT,
+        description=(
+            "Requests with a Basic password per client address and minute (each costs a scrypt "
+            "computation); beyond, 429 with Retry-After."
+        ),
+        ge=1,
+        le=10000,
+    )
+    lockout_threshold: int = _setting(
+        5,
+        apply=ApplyLevel.HOT,
+        description=(
+            "Wrong passwords of one account, within est.lockout_minutes, that lock it for "
+            "est.lockout_minutes (same 401 as a wrong password, no scrypt computation)."
+        ),
+        ge=1,
+        le=1000,
+    )
+    lockout_minutes: int = _setting(
+        15,
+        apply=ApplyLevel.HOT,
+        description="Duration of an EST account lockout, and window of the failures that count.",
+        ge=1,
+        le=1440,
+    )
 
     @field_validator("default_profile")
     @classmethod

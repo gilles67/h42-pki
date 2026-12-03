@@ -16,6 +16,7 @@ from fastapi.responses import PlainTextResponse
 
 from h42pki.api.admin.deps import app_settings
 from h42pki.api.client_cert import client_certificate
+from h42pki.api.client_ip import request_ip_key
 from h42pki.config import Settings
 from h42pki.core.est import (
     CERTS_ONLY,
@@ -29,16 +30,19 @@ from h42pki.core.est import (
     encode_base64,
     multipart_mixed,
 )
+from h42pki.core.settings_schema import EstSettings
 from h42pki.errors import H42Error
 from h42pki.keystore import optional_keystore
 from h42pki.services.est import (
     EnrollResult,
     EstOperation,
     EstService,
+    Identity,
     Issued,
     KeyedResult,
     Pending,
 )
+from h42pki.services.rate_limit import RateLimiter
 
 log = logging.getLogger(__name__)
 
@@ -140,6 +144,19 @@ def _enrolled(result: EnrollResult) -> Response:
     )
 
 
+async def _authenticate(request: Request, service: Est, settings: EstSettings) -> Identity:
+    """Client certificate or Basic password; Basic attempts are limited per address (ADR-0021)."""
+    limiter: RateLimiter = request.app.state.rate_limiter
+    basic = _basic(request)
+    await service.check_attempt_rate(basic, settings, limiter, request_ip_key(request))
+    return await service.authenticate(
+        basic,
+        client_certificate(request, request.app.state.settings.trusted_proxies),
+        settings=settings,
+        limiter=limiter,
+    )
+
+
 # --- operations ----------------------------------------------------------------------------
 
 
@@ -157,10 +174,7 @@ async def simpleenroll(request: Request, service: Est, label: str | None = None)
         settings = await service.settings()
         profile = await service.profile(label, settings)
         await service.check_enabled_profile(profile)
-        identity = await service.authenticate(
-            _basic(request),
-            client_certificate(request, request.app.state.settings.trusted_proxies),
-        )
+        identity = await _authenticate(request, service, settings)
         csr = await _body(request)
         return await service.enroll(
             identity, profile=profile, csr_der=csr, operation=EstOperation.SIMPLEENROLL
@@ -190,10 +204,7 @@ async def serverkeygen(request: Request, service: Est, label: str | None = None)
         settings = await service.settings()
         profile = await service.profile(label, settings)
         await service.check_enabled_profile(profile)
-        identity = await service.authenticate(
-            _basic(request),
-            client_certificate(request, request.app.state.settings.trusted_proxies),
-        )
+        identity = await _authenticate(request, service, settings)
         csr = await _body(request)
         return await service.serverkeygen(identity, profile=profile, csr_der=csr)
 

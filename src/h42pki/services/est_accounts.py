@@ -6,6 +6,7 @@ audited nor returned, except a generated one, shown once to whoever created it.
 
 import asyncio
 import builtins
+import logging
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
@@ -21,6 +22,17 @@ from h42pki.core.passwords import (
 )
 from h42pki.errors import Conflict, InvalidRequest, NotFound
 from h42pki.models import AuditLog, CredentialKind, CredentialStatus, EnrollmentCredential
+from h42pki.services.credentials import (
+    LockoutPolicy,
+    clear_failures,
+    is_locked,
+    record_failure,
+)
+from h42pki.services.rate_limit import Category, RateLimiter
+
+log = logging.getLogger(__name__)
+
+SYSTEM_ACTOR = "system"
 
 
 @dataclass(frozen=True, repr=False)
@@ -141,20 +153,90 @@ class EstAccountService:
             await EnrollmentCredential.filter(id=account.id).delete()
             await self._audit(actor, "est.account.delete", account, {})
 
-    async def authenticate(self, username: str, password: str) -> EnrollmentCredential | None:
-        """The usable account with this password, or None; same cost whatever the reason."""
+    async def authenticate(
+        self,
+        username: str,
+        password: str,
+        *,
+        lockout: LockoutPolicy | None = None,
+        limiter: RateLimiter | None = None,
+    ) -> EnrollmentCredential | None:
+        """The usable account with this password, or None; same answer whatever the reason.
+
+        With ``lockout``, an account locked after repeated failures is refused **without** the
+        scrypt computation (ADR-0021). A user name that does not exist is locked the same way,
+        in the memory of ``limiter``, so that the behaviour does not reveal which accounts exist.
+        """
+        now = datetime.now(UTC)
         account = (
             await EnrollmentCredential.get_or_none(kind=self.KIND, identifier=username)
             if USERNAME.fullmatch(username)
             else None
         )
+        memory_key = username[:64]
+        if lockout is not None:
+            if account is not None:
+                locked = is_locked(account, now)
+            else:
+                locked = limiter is not None and limiter.lockout(
+                    Category.EST_LOCKOUT, memory_key
+                ).is_locked(now)
+            if locked:
+                return None
         stored = account.secret_hash if account is not None else None
         valid = await asyncio.to_thread(verify_password, password, stored)
-        now = datetime.now(UTC)
-        if account is None or not valid or not is_usable(account, now):
-            return None
-        await EnrollmentCredential.filter(id=account.id).update(last_used_at=now)
-        account.last_used_at = now
+        if account is not None and valid and is_usable(account, now):
+            await clear_failures(account)
+            await EnrollmentCredential.filter(id=account.id).update(last_used_at=now)
+            account.last_used_at = now
+            return account
+        if lockout is not None:
+            await self._failed(account, memory_key, lockout, limiter, now)
+        return None
+
+    async def _failed(
+        self,
+        account: EnrollmentCredential | None,
+        memory_key: str,
+        lockout: LockoutPolicy,
+        limiter: RateLimiter | None,
+        now: datetime,
+    ) -> None:
+        if account is not None:
+            if await record_failure(account, lockout, now):
+                log.warning(
+                    "EST account %r locked until %s after %d failures",
+                    account.identifier,
+                    account.locked_until,
+                    account.failed_attempts,
+                )
+                await self._audit(
+                    SYSTEM_ACTOR,
+                    "est.account.locked",
+                    account,
+                    {
+                        "failures": account.failed_attempts,
+                        "locked_until": account.locked_until.isoformat()
+                        if account.locked_until
+                        else None,
+                    },
+                )
+        elif limiter is not None:
+            before = limiter.lockout(Category.EST_LOCKOUT, memory_key)
+            after = before.register_failure(
+                threshold=lockout.threshold, duration=lockout.duration, now=now
+            )
+            limiter.set_lockout(Category.EST_LOCKOUT, memory_key, after)
+            if after.newly_locked(before, now):
+                log.info("EST: unknown user name locked after %d failures", after.failures)
+
+    async def unlock(self, username: str, *, actor: str) -> EnrollmentCredential:
+        """Release a locked account at once (``h42pki est account unlock``)."""
+        account = await self.get(username)
+        was_locked = is_locked(account, datetime.now(UTC))
+        async with in_transaction():
+            await clear_failures(account)
+            await self._audit(actor, "est.account.unlock", account, {"was_locked": was_locked})
         return account
 
     @staticmethod
