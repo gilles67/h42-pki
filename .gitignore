@@ -218,3 +218,8 @@ config/pki.json
 
 # Results of deploy/bootstrap.sh
 deploy/out/
+# Backups and server lock of a local database (ADR-0023)
+backups/
+h42pki*.lock
+*.restore-tmp
+*.partial

@@ -1,4 +1,5 @@
-"""Three-level hierarchy with compose, then EST, SCEP, ACME and revocation (Podman or Docker).
+"""Three-level hierarchy with compose, then EST, SCEP, ACME and revocation; the data scenario
+(backup, restore, passphrase change, ADR-0023) on its own container (Podman or Docker).
 
 Needs bash, curl, openssl and a container engine. ``CONTAINER_ENGINE`` forces the engine, as for the
 scripts of ``deploy/``; without it, the first one that is installed is used, Podman first.
@@ -85,3 +86,23 @@ def test_bootstrap(tmp_path: Path) -> None:
             capture_output=True,
             check=False,
         )
+
+
+@pytest.mark.interop
+@pytest.mark.slow
+@pytest.mark.skipif(ENGINE is None, reason="no container engine")
+def test_data_scenario() -> None:
+    """Standalone: its own container, volume and free ports (B63)."""
+    bash = shutil.which("bash")
+    assert bash is not None and ENGINE is not None
+    result = subprocess.run(  # noqa: S603
+        [bash, str(ROOT / "deploy" / "data-test.sh")],
+        env={**os.environ, "CONTAINER_ENGINE": ENGINE},
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=900,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "data-test: all checks passed" in result.stdout
