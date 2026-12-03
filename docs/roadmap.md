@@ -12,7 +12,7 @@ Les numéros `B…` renvoient à `docs/etat-des-lieux.md`.
   `pyproject.toml` (B20). Code legacy déplacé dans `h42pki/ca/` et `h42pki/api/admin.py`, logique inchangée.
 - ✅ `pyproject.toml` seule source de dépendances ; `src/requirements.txt` supprimé ; extra `pkcs11` (B19).
   `src/Makefile` (paquets apt OpenSC/pcscd/libccid) supprimé aussi : ces paquets reviendront avec l'image
-  `-pkcs11` en phase 7.
+  `-pkcs11` dans les évolutions futures.
 - ✅ Groupe `dev`, configuration pytest / ruff / mypy (`docs/testing.md` §2) ; `tests/conftest.py` de base
   (fixtures `settings`, `client` avec lifespan), tests `/health`, config et fumée du parcours legacy.
 - ✅ Supprimer `src/test.py` (B5).
@@ -54,7 +54,7 @@ Réalisée en cinq lots (1 à 5b) :
 **Reporté** :
 - édition des profils et profils non intégrés (avec l'authentification) ;
 - ✅ statut `expired` **persistant** (B34) et CDP / OCSP dans les certificats → faits en phase 3 ;
-- authentification de l'API d'administration → jalon « Première release » (ADR-0008) ;
+- authentification de l'API d'administration → phase 7, lot 7a (ADR-0008) ;
 - ascendants dans `/ca/chain.pem` → phase 2 (fédération).
 
 ## Phase 1.1 — Socle d'exploitation — ✅ terminée (2026-11-22)
@@ -157,8 +157,8 @@ Décisions : ADR-0017. Réalisée en deux étapes.
 > refusé avec, en conteneur.
 
 **Non retenu** (ADR-0017) : CRL delta, répondeur OCSP délégué, suspension, miroir de la CRL d'une racine arrêtée.
-**Reporté** : OCSP stapling ; répondeur délégué si la clé passe sur PKCS#11 (phase 7) ; limitation des requêtes OCSP
-avec nonce (B54).
+**Reporté** : OCSP stapling ; répondeur délégué si la clé passe sur PKCS#11 (évolutions futures) ; limitation des
+requêtes OCSP avec nonce (B54).
 
 ## Phase 4 — EST — ✅ terminée (2026-11-27)
 
@@ -208,8 +208,9 @@ Décisions : ADR-0019. Réalisée en deux étapes.
 > challenge à usage unique puis refusé, challenge réutilisable deux fois, profil manuel `PENDING` → `SUCCESS`,
 > renouvellement, `getcert`, `getcrl`) ; aucun challenge ni clé privée dans les journaux du conteneur.
 
-**Hors périmètre** : `GetNextCACert` (phase 7, avec le rollover d'AC), restriction des profils par challenge, second
-client SCEP en interop (micromdm/scep non construit). **Reporté** : limitation des essais de challenge (B58).
+**Hors périmètre** : `GetNextCACert` (évolutions futures, avec le rollover d'AC), restriction des profils par
+challenge, second client SCEP en interop (micromdm/scep non construit). **Reporté** : limitation des essais de
+challenge (B58).
 
 ## Phase 6 — ACME — ✅ terminée (2026-11-30)
 
@@ -262,23 +263,60 @@ automatique à 47 jours en 2029.
 > la main** dans une version ultérieure (`core/profiles.py`, `max_validity_days = 47`, puis tests et documentation) :
 > rien n'est automatisé.
 
-## Phase 7 — Durcissement
+## Phase 7 — Préparation de la première release
 
-- Spike puis backend **PKCS#11** (carte à puce / HSM via OpenSC) — cf. ADR-0004 ; image `-pkcs11` (paquets apt
-  `opensc`, `opensc-pkcs11`, `pcscd`, `libccid` de l'ancien `src/Makefile`, `PYKCS11LIB`, extra `pkcs11`).
-- PostgreSQL validé en CI ; `/metrics` Prometheus ; logs JSON structurés.
-- Rollover de clé d'AC (`GetNextCACert` de SCEP, coexistence des générations, RA de chaque génération).
-- Runbook d'exploitation : sauvegarde/restauration, perte de passphrase, compromission de clé.
+Objectif : une version déployable avec des données à conserver. Trois lots, dans l'ordre.
+
+### Lot 7a — Protection
+
+- **Limitation de débit** (B54, B56, B58, B60) : compteurs en mémoire, limites en réglages `hot` ; blocage temporaire
+  des comptes EST et des identifiants de challenge SCEP après plusieurs échecs ; limites ACME (`newAccount`,
+  `newOrder`, autorisations en attente, validations échouées, validations simultanées) ; OCSP avec nonce limité par
+  adresse (réponse en cache sans nonce au-delà).
+- **Limites des entrées** : taille des requêtes refusée avant lecture du corps (`413`) ; validations ACME sortantes
+  bornées (délais, taille, redirections, connexion à l'adresse résolue et contrôlée) et politique réseau (boucle locale
+  et adresses du conteneur toujours refusées, listes autorisées et refusées).
+- **Authentification de l'API d'administration** (B24) : jetons Bearer `h42adm_` hachés en base, rôles cumulatifs
+  `read` / `operator` / `admin`, expiration facultative, révocation, premier jeton par `h42pki token create`, acteur
+  `token:<name>` dans l'audit ; remplace l'ADR-0008.
+
+### Lot 7b — Données
+
+- Migrations de base (ADR-0007) : choix de l'outil, migration initiale, `generate_schemas` réservé aux tests, test de
+  migration en CI.
+- Sauvegarde et restauration, avec runbook ; changement de passphrase.
+- Base de production : SQLite seule pour la v1 (**à confirmer**, décision ouverte n° 3).
+- Nettoyage automatique : nonces, commandes ACME expirées, demandes abandonnées, identifiants expirés, durée de
+  conservation de l'audit.
+
+### Lot 7c — Finitions
+
+- Bogues B49, B59, B61.
+- Alerte d'expiration du certificat de l'AC.
+- Test de bout en bout d'une hiérarchie à trois niveaux.
+- Image non-root vérifiée et `pip-audit` en CI.
+- SemVer, `CHANGELOG.md`, stabilité de `/api/v1`, publication.
 
 ## Jalon « Première release »
 
-Prérequis bloquants avant de taguer une version déployable avec des données à conserver :
+Atteint à la fin de la phase 7 (lots 7a, 7b et 7c) : on peut alors taguer une version déployable avec des données à
+conserver.
 
-- Migrations de base en place (ADR-0007) : choix de l'outil, migration initiale, `generate_schemas` réservé aux
-  tests, test de migration en CI.
-- Authentification de l'API d'administration (ADR-0008) : jetons Bearer hachés en base, portées
-  `admin` / `operator` / `read`, `h42pki token create`, identité réelle dans l'`AuditLog`.
-- Runbook de sauvegarde/restauration (cf. phase 7).
+## Évolutions futures
+
+Non planifiées, sans ordre :
+
+- Spike puis backend **PKCS#11** (carte à puce / HSM via OpenSC) — cf. ADR-0004 ; image `-pkcs11` (paquets apt
+  `opensc`, `opensc-pkcs11`, `pcscd`, `libccid` de l'ancien `src/Makefile`, `PYKCS11LIB`, extra `pkcs11`) ;
+  répondeur OCSP délégué si la clé de l'AC passe sur PKCS#11 (ADR-0017).
+- PostgreSQL validé en CI ; `/metrics` Prometheus ; logs JSON structurés.
+- Rollover de clé d'AC (`GetNextCACert` de SCEP, coexistence des générations, RA de chaque génération).
+- Runbook d'exploitation complet : perte de passphrase, compromission de clé.
+- Déploiement par **Quadlet** (unités systemd de Podman).
+- Défi ACME **tls-alpn-01**.
+- **Interface web** d'administration (décision ouverte n° 5).
+- **Rappel daté — 15 mars 2029** : `tls_server` à **47 jours au maximum** (CA/Browser Forum SC-081v3), à faire à la
+  main (`core/profiles.py`, `max_validity_days = 47`, puis tests et documentation).
 
 ## Décisions ouvertes (à trancher par le mainteneur)
 

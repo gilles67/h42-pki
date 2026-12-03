@@ -38,8 +38,8 @@ challenges, `GetCACaps`, `GetCACert`, `PKCSReq`, `CertPoll`, renouvellement, `Ge
 comptes, commandes, http-01, dns-01 et jokers, adresses IP, `finalize`, `revokeCert` (lot 6a), `keyChange`, EAB,
 ARI et `replaces` (lot 6b). Le code suit la structure en couches cible ; ce qui n'existe pas encore est marqué
 « à venir » au §3.
-**Prochaine étape : phase 7 (durcissement).** Rappel daté : **15 mars 2029**, `tls_server` à 47 jours au maximum
-(SC-081v3), **à faire à la main** (`core/profiles.py`).
+**Prochaine étape : phase 7 (préparation de la première release), lot 7a (protection).** Rappel daté :
+**15 mars 2029**, `tls_server` à 47 jours au maximum (SC-081v3), **à faire à la main** (`core/profiles.py`).
 
 **Décisions du 2026-11-22, en place depuis la phase 1.1** — à respecter :
 - **Configuration en base** (ADR-0011) : hors de la base, seulement une **liste fermée** de variables d'environnement
@@ -82,7 +82,7 @@ ARI et `replaces` (lot 6b). Le code suit la structure en couches cible ; ce qui 
   l'acceptation) ; approbation du profil → `PENDING` / `CertPoll` ; renouvellement sans challenge signé par un
   certificat valide de l'AC, même sujet (`RenewalReq`, ou `PKCSReq` sans challenge comme `sscep`) ; transaction liée à
   la clé du signataire ; CSR **scellé** par le keystore ; 3DES / SHA-1 derrière `scep.allow_legacy_crypto` ; pas de
-  `GetNextCACert` (phase 7).
+  `GetNextCACert` (évolutions futures).
 - **ACME** (ADR-0020, 2026-11-28) : **désactivé par défaut** (`acme.enabled`, 404 partout), HTTPS seulement ; un
   répertoire par profil (`/acme/{profil}/directory`, `acme.default_profile` = `tls_server`) ; URL absolues depuis
   `acme.base_url`, **jamais depuis `Host`** ; JWS sur `cryptography` (RS256, ES256, ES384, EdDSA), nonces à usage
@@ -194,7 +194,7 @@ src/h42pki/
     hostnames.py  settings_schema.py  service_tls.py  federation.py  chain.py  validity.py  serial.py
     crl.py  ocsp.py  passwords.py  est.py  challenges.py  cms.py  errors.py     — en place
     acme/  (jws, identifiers, states, ari, errors)                              — en place
-  keystore/          # base.py (KeyStore), software.py — en place ; pkcs11.py en phase 7
+  keystore/          # base.py (KeyStore), software.py — en place ; pkcs11.py dans les évolutions futures
   models/            # private_key, authority, profile, certificate, request, audit, setting, federation, crl,
                      # enrollment, scep, acme
   services/          # authority, issuance, profiles, publication, keys, certificates, settings, tls_service,
