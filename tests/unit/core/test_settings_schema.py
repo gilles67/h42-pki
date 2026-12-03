@@ -5,6 +5,7 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
+from pydantic import ValidationError
 
 from h42pki.core.errors import InvalidSetting, UnknownSetting
 from h42pki.core.settings_schema import (
@@ -66,6 +67,11 @@ EXPECTED_LEVELS = {
     "acme.max_pending_authorizations": ("hot", ()),
     "acme.failed_validations_per_hour": ("hot", ()),
     "acme.max_concurrent_validations": ("hot", ()),
+    "acme.validation_allowed_networks": ("hot", ()),
+    "acme.validation_denied_networks": ("hot", ()),
+    "acme.http01_connect_timeout_seconds": ("hot", ()),
+    "acme.http01_timeout_seconds": ("hot", ()),
+    "acme.dns01_timeout_seconds": ("hot", ()),
     "acme.dns_resolvers": ("hot", ()),
     "logging.level": ("hot", ()),
     "logging.format": ("process", ()),
@@ -265,3 +271,16 @@ def test_acme_dns_resolvers() -> None:
     for bad in ("dns.example", "10.0.0.1:0", "10.0.0.1:x", "[::1]x"):
         with pytest.raises(InvalidSetting, match="invalid DNS resolver"):
             build_settings({"acme.dns_resolvers": [bad]})
+
+
+def test_validation_networks_checked_and_normalized() -> None:
+    settings = RuntimeSettings.model_validate(
+        {"acme": {"validation_denied_networks": ["10.89.0.7", "fd00::/8"]}}
+    )
+    assert settings.acme.validation_denied_networks == ["10.89.0.7/32", "fd00::/8"]
+    with pytest.raises(ValidationError):
+        RuntimeSettings.model_validate({"acme": {"validation_allowed_networks": ["10.0.0.300/8"]}})
+    with pytest.raises(ValidationError):
+        RuntimeSettings.model_validate(
+            {"acme": {"http01_connect_timeout_seconds": 20, "http01_timeout_seconds": 10}}
+        )

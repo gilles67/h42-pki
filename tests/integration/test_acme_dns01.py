@@ -9,9 +9,12 @@ import dns.rrset
 import pytest
 
 from h42pki.core.acme.errors import AcmeError
+from h42pki.core.settings_schema import AcmeSettings
 from h42pki.services.acme.validation import NetworkChecker
 
 Records = dict[str, list[str]]
+
+CHECKER = NetworkChecker(settings=AcmeSettings())
 
 
 class _Server(asyncio.DatagramProtocol):
@@ -54,7 +57,7 @@ async def test_txt_found_among_others(server: tuple[str, Records]) -> None:
     resolver, records = server
     records[NAME] = ["other-value", "expected-digest"]  # a wildcard and its base share the name
 
-    await NetworkChecker().dns01("example.test", "expected-digest", [resolver])
+    await CHECKER.dns01("example.test", "expected-digest", [resolver])
 
 
 @pytest.mark.parametrize(
@@ -67,6 +70,6 @@ async def test_refused(server: tuple[str, Records], values: list[str] | None, co
         records[NAME] = values
 
     with pytest.raises(AcmeError) as raised:
-        await NetworkChecker().dns01("example.test", "expected-digest", [resolver])
+        await CHECKER.dns01("example.test", "expected-digest", [resolver])
 
     assert raised.value.code == code and "expected-digest" not in raised.value.detail

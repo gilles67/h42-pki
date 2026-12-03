@@ -6,6 +6,7 @@ from collections.abc import AsyncIterator
 import pytest
 
 from h42pki.core.acme.errors import AcmeError
+from h42pki.core.settings_schema import AcmeSettings
 from h42pki.services.acme import validation
 from h42pki.services.acme.validation import NetworkChecker
 
@@ -38,13 +39,15 @@ async def server() -> AsyncIterator[tuple[int, Routes]]:
 
 
 PATH = f"/.well-known/acme-challenge/{TOKEN}"
+# The test server listens on 127.0.0.1, always refused outside the tests (ADR-0021).
+LOOPBACK_CHECKER = NetworkChecker(settings=AcmeSettings(), allow_loopback=True)
 
 
 async def test_valid_answer_with_trailing_whitespace(server: tuple[int, Routes]) -> None:
     port, routes = server
     routes[PATH] = (200, {}, EXPECTED.encode() + b"\r\n")
 
-    await NetworkChecker().http01(f"127.0.0.1:{port}", TOKEN, EXPECTED)
+    await LOOPBACK_CHECKER.http01(f"127.0.0.1:{port}", TOKEN, EXPECTED)
 
 
 @pytest.mark.parametrize(
@@ -64,7 +67,7 @@ async def test_refused_answers(
     routes[PATH] = answer
 
     with pytest.raises(AcmeError) as raised:
-        await NetworkChecker().http01(f"127.0.0.1:{port}", TOKEN, EXPECTED)
+        await LOOPBACK_CHECKER.http01(f"127.0.0.1:{port}", TOKEN, EXPECTED)
 
     assert raised.value.code == code
     assert EXPECTED not in raised.value.detail and TOKEN not in raised.value.detail
@@ -78,7 +81,7 @@ async def test_redirection_loop(
     routes[PATH] = (302, {"Location": PATH}, b"")
 
     with pytest.raises(AcmeError, match="more than 10 redirections"):
-        await NetworkChecker().http01(f"127.0.0.1:{port}", TOKEN, EXPECTED)
+        await LOOPBACK_CHECKER.http01(f"127.0.0.1:{port}", TOKEN, EXPECTED)
 
 
 async def test_redirection_followed(
@@ -89,11 +92,11 @@ async def test_redirection_followed(
     routes[PATH] = (301, {"Location": "/moved"}, b"")
     routes["/moved"] = (200, {}, EXPECTED.encode())
 
-    await NetworkChecker().http01(f"127.0.0.1:{port}", TOKEN, EXPECTED)
+    await LOOPBACK_CHECKER.http01(f"127.0.0.1:{port}", TOKEN, EXPECTED)
 
 
 async def test_unreachable() -> None:
     with pytest.raises(AcmeError) as raised:
-        await NetworkChecker().http01("127.0.0.1:1", TOKEN, EXPECTED)
+        await LOOPBACK_CHECKER.http01("127.0.0.1:1", TOKEN, EXPECTED)
 
     assert raised.value.code == "connection"

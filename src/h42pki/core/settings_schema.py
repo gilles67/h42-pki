@@ -26,7 +26,8 @@ from cryptography import x509
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 from pydantic.config import JsonDict
 
-from h42pki.core.errors import InvalidSetting, UnknownSetting
+from h42pki.core.errors import InvalidNetwork, InvalidSetting, UnknownSetting
+from h42pki.core.hostnames import parse_networks
 from h42pki.core.profiles import BUILTIN_PROFILES
 
 Listener = Literal["http", "https"]
@@ -619,6 +620,43 @@ class AcmeSettings(_Section):
             "empty: the resolvers of the system."
         ),
     )
+    validation_allowed_networks: list[str] = _setting(
+        [],
+        apply=ApplyLevel.HOT,
+        description=(
+            "Networks (CIDR) an http-01 validation may connect to; empty: every network. "
+            "Loopback, link-local, multicast and the server's own addresses are always refused."
+        ),
+    )
+    validation_denied_networks: list[str] = _setting(
+        [],
+        apply=ApplyLevel.HOT,
+        description=(
+            "Networks (CIDR) an http-01 validation never connects to, on top of the addresses "
+            "always refused; a refused challenge is invalid (rejectedIdentifier or connection)."
+        ),
+    )
+    http01_connect_timeout_seconds: int = _setting(
+        5,
+        apply=ApplyLevel.HOT,
+        description="Connection timeout of each http-01 request (each redirection included).",
+        ge=1,
+        le=60,
+    )
+    http01_timeout_seconds: int = _setting(
+        10,
+        apply=ApplyLevel.HOT,
+        description="Total time of an http-01 check, redirections included.",
+        ge=1,
+        le=120,
+    )
+    dns01_timeout_seconds: int = _setting(
+        10,
+        apply=ApplyLevel.HOT,
+        description="Total time of the TXT lookup of a dns-01 check.",
+        ge=1,
+        le=120,
+    )
 
     @field_validator("default_profile")
     @classmethod
@@ -639,6 +677,22 @@ class AcmeSettings(_Section):
     @classmethod
     def _check_resolvers(cls, value: list[str]) -> list[str]:
         return [format_resolver(*parse_resolver(item)) for item in value]
+
+    @field_validator("validation_allowed_networks", "validation_denied_networks")
+    @classmethod
+    def _check_networks(cls, value: list[str]) -> list[str]:
+        try:
+            return [str(network) for network in parse_networks(value)]
+        except InvalidNetwork as exc:
+            raise ValueError(exc.detail) from None
+
+    @model_validator(mode="after")
+    def _check_http01_timeouts(self) -> Self:
+        if self.http01_connect_timeout_seconds > self.http01_timeout_seconds:
+            raise ValueError(
+                "acme.http01_connect_timeout_seconds cannot exceed acme.http01_timeout_seconds"
+            )
+        return self
 
     @field_validator("terms_of_service_url")
     @classmethod
