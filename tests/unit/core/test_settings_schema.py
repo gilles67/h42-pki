@@ -80,6 +80,10 @@ EXPECTED_LEVELS = {
     "backup.interval_hours": ("hot", ()),
     "backup.keep": ("hot", ()),
     "backup.pre_migration_keep": ("hot", ()),
+    "issuance.pending_expiry_days": ("hot", ()),
+    "acme.order_retention_days": ("hot", ()),
+    "enrollment.credential_retention_days": ("hot", ()),
+    "audit.retention_days": ("hot", ()),
 }
 
 
@@ -121,6 +125,10 @@ def test_defaults() -> None:
     assert settings.logging.format == "text"
     assert (settings.backup.enabled, settings.backup.interval_hours) == (True, 24)
     assert (settings.backup.keep, settings.backup.pre_migration_keep) == (7, 5)
+    assert settings.issuance.pending_expiry_days == 30
+    assert settings.acme.order_retention_days == 30
+    assert settings.enrollment.credential_retention_days == 90
+    assert settings.audit.retention_days is None
     assert (settings.crl.validity_hours, settings.crl.regenerate_before_hours) == (168, 48)
     assert settings.ocsp.response_validity_hours == 24
     assert (settings.est.enabled, settings.est.default_profile) == (False, "")
@@ -161,6 +169,8 @@ def test_build_and_read_values() -> None:
         ({"logging.format": "xml"}, "text"),
         ({"backup.keep": 0}, "greater than or equal to 1"),
         ({"backup.interval_hours": 721}, "less than or equal to 720"),
+        ({"audit.retention_days": 0}, "greater than or equal to 1"),
+        ({"issuance.pending_expiry_days": 0}, "greater than or equal to 1"),
     ],
 )
 def test_invalid_values(values: dict[str, object], message: str) -> None:

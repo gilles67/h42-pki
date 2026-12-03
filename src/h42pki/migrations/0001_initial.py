@@ -226,7 +226,7 @@ class Migration(migrations.Migration):
                 ('updated_at', fields.DatetimeField(auto_now=True, auto_now_add=False)),
                 ('csr_der', fields.BinaryField()),
                 ('profile', fields.ForeignKeyField('models.Profile', source_field='profile_id', db_constraint=True, to_field='id', related_name='requests', on_delete=OnDelete.RESTRICT)),
-                ('status', fields.CharEnumField(default=RequestStatus.PENDING, description='PENDING: pending\nISSUED: issued\nREJECTED: rejected\nFAILED: failed', enum_type=RequestStatus, max_length=16)),
+                ('status', fields.CharEnumField(default=RequestStatus.PENDING, description='PENDING: pending\nISSUED: issued\nREJECTED: rejected\nFAILED: failed\nEXPIRED: expired', enum_type=RequestStatus, max_length=16)),
                 ('requested_validity_days', fields.IntField(null=True)),
                 ('requester', fields.CharField(max_length=128)),
                 ('channel', fields.CharEnumField(description='CLI: cli\nAPI: api\nFEDERATION: federation\nSYSTEM: system\nEST: est\nSCEP: scep\nACME: acme', enum_type=Channel, max_length=16)),

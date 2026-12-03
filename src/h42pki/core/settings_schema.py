@@ -102,6 +102,13 @@ class IssuanceSettings(_Section):
         apply=ApplyLevel.HOT,
         description="Built-in profiles refused by this CA (all are enabled by default).",
     )
+    pending_expiry_days: int = _setting(
+        30,
+        apply=ApplyLevel.HOT,
+        description="Days a request may wait for a decision; then it becomes expired (kept).",
+        ge=1,
+        le=3650,
+    )
 
     @field_validator("disabled_profiles")
     @classmethod
@@ -560,6 +567,16 @@ class AcmeSettings(_Section):
         ge=1,
         le=720,
     )
+    order_retention_days: int = _setting(
+        30,
+        apply=ApplyLevel.HOT,
+        description=(
+            "Days after their expiry that orders without certificate (and their authorizations) "
+            "are kept before being deleted; orders with a certificate are kept."
+        ),
+        ge=1,
+        le=3650,
+    )
     require_eab: bool = _setting(
         False,
         apply=ApplyLevel.HOT,
@@ -724,6 +741,33 @@ class LoggingSettings(_Section):
     )
 
 
+class EnrollmentSettings(_Section):
+    """Credentials of the enrollment protocols (ADR-0023)."""
+
+    credential_retention_days: int = _setting(
+        90,
+        apply=ApplyLevel.HOT,
+        description=(
+            "Days that expired, used up or disabled SCEP challenges and EAB keys are kept before "
+            "being deleted; EST accounts are never deleted."
+        ),
+        ge=1,
+        le=3650,
+    )
+
+
+class AuditSettings(_Section):
+    """Retention of the audit log (ADR-0023)."""
+
+    retention_days: int | None = _setting(
+        None,
+        apply=ApplyLevel.HOT,
+        description="Days the audit entries are kept (null = forever, the default).",
+        ge=1,
+        le=36500,
+    )
+
+
 class BackupSettings(_Section):
     """Automatic backups of the database (ADR-0023)."""
 
@@ -768,6 +812,8 @@ class RuntimeSettings(_Section):
     acme: AcmeSettings = Field(default_factory=AcmeSettings)
     logging: LoggingSettings = Field(default_factory=LoggingSettings)
     backup: BackupSettings = Field(default_factory=BackupSettings)
+    enrollment: EnrollmentSettings = Field(default_factory=EnrollmentSettings)
+    audit: AuditSettings = Field(default_factory=AuditSettings)
 
 
 @dataclass(frozen=True)

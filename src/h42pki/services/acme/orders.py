@@ -45,6 +45,7 @@ from h42pki.models import (
     IdentifierType,
     OrderStatus,
     Profile,
+    RequestStatus,
 )
 from h42pki.services.acme.accounts import actor_of
 from h42pki.services.acme.ari import certificate_of
@@ -261,7 +262,12 @@ class OrderService:
                 await self._set(order, OrderStatus.VALID, certificate_id=request.certificate_id)
             elif status == "invalid":
                 reason = request.rejection_reason or (request.metadata or {}).get("failure")
-                detail = "the certificate request was rejected" + (f": {reason}" if reason else "")
+                outcome = (
+                    "expired without a decision"
+                    if request.status is RequestStatus.EXPIRED
+                    else "was rejected"
+                )
+                detail = f"the certificate request {outcome}" + (f": {reason}" if reason else "")
                 await self._set(
                     order,
                     OrderStatus.INVALID,

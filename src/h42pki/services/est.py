@@ -408,6 +408,8 @@ class EstService:
                 return None  # revoked or expired since: the client gets a new one
             case RequestStatus.REJECTED:
                 raise Forbidden(f"the request was rejected: {request.rejection_reason or '-'}")
+            case RequestStatus.EXPIRED:
+                raise Forbidden("the request expired without a decision")
             case _:
                 failure = request.metadata.get("failure", "unknown failure")
                 raise ServiceUnavailable(f"the request could not be issued: {failure}")

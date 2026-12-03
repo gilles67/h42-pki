@@ -21,6 +21,8 @@ class RequestStatus(StrEnum):
     ISSUED = "issued"
     REJECTED = "rejected"
     FAILED = "failed"  # approved, but the issuance could not happen
+    # Pending for issuance.pending_expiry_days without decision (ADR-0023): kept, never decided.
+    EXPIRED = "expired"
 
 
 class Channel(StrEnum):

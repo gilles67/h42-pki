@@ -368,7 +368,11 @@ class ScepService:
             if transaction.request_id is not None
             else None
         )
-        if request is None or request.status in (RequestStatus.REJECTED, RequestStatus.FAILED):
+        if request is None or request.status in (
+            RequestStatus.REJECTED,
+            RequestStatus.FAILED,
+            RequestStatus.EXPIRED,
+        ):
             await ScepTransaction.filter(id=transaction.id).update(
                 status=ScepTransactionStatus.FAILED, fail_info=int(FailInfo.BAD_REQUEST)
             )

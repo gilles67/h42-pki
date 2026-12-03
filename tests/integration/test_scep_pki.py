@@ -629,7 +629,7 @@ async def test_old_nonces_are_purged(
     send: Send, ra: x509.Certificate, device_key: rsa.RSAPrivateKey
 ) -> None:
     from h42pki.models import ScepNonce
-    from h42pki.services.maintenance import MaintenanceService
+    from h42pki.services.cleanup import cleanup
 
     await send(
         new_client(device_key, ra), MessageType.PKCS_REQ, enrolment(device_key, await challenge())
@@ -637,6 +637,6 @@ async def test_old_nonces_are_purged(
     assert await ScepNonce.all().count() == 1
 
     with time_machine.travel(timedelta(days=31)):
-        await MaintenanceService.purge_service_tls()
+        counts = await cleanup()  # ADR-0023: with the other retention rules
 
-    assert await ScepNonce.all().count() == 0
+    assert await ScepNonce.all().count() == 0 and counts["scep_nonces"] == 1

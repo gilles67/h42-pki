@@ -9,7 +9,13 @@ from pydantic import Field
 from h42pki.api.admin.schemas import MAX_CSR_PEM_LENGTH, Schema, certificate_pem
 from h42pki.core.federation import DEFAULT_EXPIRES_IN_HOURS, MAX_EXPIRES_IN_HOURS
 from h42pki.core.validity import MAX_VALIDITY_DAYS, MIN_VALIDITY_DAYS
-from h42pki.models import Authority, AuthorityStatus, FederationInvitation, InvitationStatus
+from h42pki.models import (
+    Authority,
+    AuthorityStatus,
+    FederationInvitation,
+    InvitationStatus,
+    RequestStatus,
+)
 from h42pki.services.federation import (
     CaRevocationReason,
     CreatedInvitation,
@@ -115,8 +121,11 @@ class EnrollOut(Schema):
     def from_enrolment(cls, enrolment: Enrolment) -> "EnrollOut":
         request = enrolment.request
         certificate = enrolment.certificate
+        # An expired request (no decision in time, ADR-0023) is a refusal for the child: same
+        # protocol, its reason says why.
+        status = "rejected" if request.status is RequestStatus.EXPIRED else request.status.value
         return cls(
-            status=request.status.value,
+            status=status,
             enrollment_id=request.id,
             certificate_pem=certificate_pem(certificate.der).decode() if certificate else None,
             chain_pem=(

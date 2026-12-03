@@ -18,6 +18,7 @@ from h42pki.cli import (
     est,
     federation,
     health,
+    maintenance,
     passphrase,
     profile,
     request,
@@ -50,6 +51,7 @@ app.add_typer(token.app, name="token")
 app.add_typer(db.app, name="db")
 app.add_typer(backup.app, name="backup")
 app.add_typer(passphrase.app, name="passphrase")
+app.add_typer(maintenance.app, name="maintenance")
 app.command()(health.healthcheck)
 app.command()(restore.restore)
 

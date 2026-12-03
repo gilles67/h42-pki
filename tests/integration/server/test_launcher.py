@@ -413,6 +413,7 @@ async def test_scheduled_tasks_run_in_idle_mode(
             "acme",
             "ratelimit",
             "backup",  # in memory here: nothing to back up (ADR-0023)
+            "cleanup",
         }
         started = [tasks[name] for name in ("crl", "expiry", "purge", "backup")]
         await wait_for(lambda: all(state.last_run for state in started), "the tasks")
