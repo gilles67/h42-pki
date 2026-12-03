@@ -35,6 +35,7 @@ class Purpose(StrEnum):
     SERVE = "serve"
     UPGRADE = "upgrade"
     COMMAND = "command"
+    INSPECT = "inspect"  # db status, backup verify…: the schema is read, never changed
 
 
 @dataclass(frozen=True)

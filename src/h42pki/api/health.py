@@ -19,6 +19,7 @@ from h42pki.services.acme.context import LAB_MODE_WARNING
 from h42pki.services.authority import AuthorityService
 from h42pki.services.crl import CrlService
 from h42pki.services.scep_ra import ScepRaManager
+from h42pki.services.schema import current_version
 from h42pki.services.settings import SettingsService
 
 log = logging.getLogger(__name__)
@@ -59,6 +60,7 @@ class Health(BaseModel):
     status: Literal["ok", "degraded", "unavailable"]
     version: str
     database: Literal["ok", "unavailable"]
+    schema_version: str | None  # last applied migration (ADR-0023)
     heartbeat_age_seconds: float | None
     authority: str  # status of the local CA, or "none"
     listeners: list[str]
@@ -165,7 +167,9 @@ async def health(request: Request, response: Response) -> Health:
     warnings: list[str] = []
     database = await _database_ok()
     authority = "unknown"
+    schema: str | None = None
     if database:
+        schema = await current_version()
         local = await AuthorityService.local_status()
         authority = local.value if local is not None else "none"
 
@@ -213,6 +217,7 @@ async def health(request: Request, response: Response) -> Health:
         status=status,
         version=__version__,
         database="ok" if database else "unavailable",
+        schema_version=schema,
         heartbeat_age_seconds=round(age, 1) if age is not None else None,
         authority=authority,
         listeners=listeners,

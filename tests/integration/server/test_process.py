@@ -57,6 +57,7 @@ def test_https_opens_after_authority_init_and_stops_cleanly(
     https = httpx.Client(verify=context)
     health = https.get(f"https://127.0.0.1:{server.https_port}/health").json()
     assert health["listeners"] == ["http", "https"]  # U13: one process serves both
+    assert health["schema_version"] == "0001_initial"  # migrated at start (ADR-0023)
     not_after = datetime.fromisoformat(health["https_certificate"]["not_after"])
     assert abs(not_after - (datetime.now(UTC) + timedelta(days=47))) < timedelta(minutes=10)
     http_admin = httpx.get(f"http://127.0.0.1:{server.http_port}/api/v1/authority")
@@ -68,6 +69,7 @@ def test_https_opens_after_authority_init_and_stops_cleanly(
     https.close()
     healthy, message = check(server.settings())
     assert healthy, message
+    assert "schema 0001_initial" in message
 
     code, output = server.stop()
     assert token not in output  # never logged

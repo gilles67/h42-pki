@@ -9,6 +9,7 @@ async def test_health(client: AsyncClient) -> None:
     assert (body["status"], body["database"], body["authority"]) == ("ok", "ok", "none")
     assert (body["listeners"], body["https"], body["https_certificate"]) == ([], "unknown", None)
     assert body["warnings"] == []
+    assert body["schema_version"] is None  # in-process tests: schema from the models
 
 
 async def test_index(client: AsyncClient) -> None:

@@ -167,6 +167,19 @@ async def apply_migrations(
     return done
 
 
+async def current_version() -> str | None:
+    """Last applied migration of the open database (None without migration table): cheap."""
+    try:
+        _, rows = await _connection().execute_query(
+            f'SELECT "name" FROM "{MIGRATION_TABLE}" WHERE "app" = ? '  # noqa: S608
+            'ORDER BY "applied_at" DESC, "id" DESC LIMIT 1',
+            [APP_LABEL],
+        )
+    except Exception:  # no migration table (tests build their schema from the models)
+        return None
+    return str(rows[0]["name"]) if rows else None
+
+
 def newer_message(status: SchemaStatus) -> str:
     return (
         f"the database schema ({status.version}) is newer than this version of h42-pki "

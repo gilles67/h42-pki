@@ -54,8 +54,9 @@ async def _with_database[T](
     ensure_sqlite_directory(settings.database_url)
     await Tortoise.init(config=tortoise_config(settings))
     try:
-        await prepare_schema(settings, purpose, actor=CLI_ACTOR)
-        await ProfileService().sync_builtin()
+        if purpose is not Purpose.INSPECT:
+            await prepare_schema(settings, purpose, actor=CLI_ACTOR)
+            await ProfileService().sync_builtin()
         return await operation(settings)
     finally:
         await Tortoise.close_connections()

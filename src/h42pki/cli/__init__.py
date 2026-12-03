@@ -13,6 +13,7 @@ from h42pki.cli import (
     authority,
     certificate,
     crl,
+    db,
     est,
     federation,
     health,
@@ -43,6 +44,7 @@ app.add_typer(request.app, name="request")
 app.add_typer(federation.app, name="federation")
 app.add_typer(config_cli.app, name="config")
 app.add_typer(token.app, name="token")
+app.add_typer(db.app, name="db")
 app.command()(health.healthcheck)
 
 HOSTNAME_REQUIREMENT = (
