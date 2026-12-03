@@ -9,10 +9,12 @@ from tortoise import Tortoise
 
 from h42pki.config import Settings
 from h42pki.db import ensure_sqlite_directory, tortoise_config
+from h42pki.errors import ServerRunning
 from h42pki.keystore import get_keystore
 from h42pki.logs import configure_logging
 from h42pki.main import create_app
 from h42pki.server.launcher import Launcher
+from h42pki.server.lock import SERVING_MESSAGE, lock_for
 from h42pki.services.authority import AuthorityService
 from h42pki.services.database import Purpose, prepare_schema
 from h42pki.services.profiles import ProfileService
@@ -54,6 +56,10 @@ async def run_server(settings: Settings, stop: asyncio.Event | None = None) -> N
     install_signal_handlers(stop)
     # Defaults until the settings can be read: the migration at start-up is logged.
     configure_logging("text", "info")
+    # One server per database, and restore / passphrase change refused while it runs (ADR-0023).
+    lock = lock_for(settings.database_url)
+    if lock is not None and not lock.acquire():
+        raise ServerRunning(SERVING_MESSAGE.format(path=lock.path))
     try:
         await open_database(settings)
         # A CA with CRL or OCSP must serve them (ADR-0017): refused before anything starts.
@@ -68,3 +74,5 @@ async def run_server(settings: Settings, stop: asyncio.Event | None = None) -> N
     finally:
         with suppress(Exception):
             await Tortoise.close_connections()
+        if lock is not None:
+            lock.release()

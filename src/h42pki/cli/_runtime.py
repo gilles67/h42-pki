@@ -12,6 +12,7 @@ from tortoise.exceptions import DoesNotExist
 from h42pki.config import Settings, get_settings
 from h42pki.db import ensure_sqlite_directory, tortoise_config
 from h42pki.errors import H42Error
+from h42pki.server.lock import server_stopped
 from h42pki.services import ProfileService
 from h42pki.services.database import Purpose, prepare_schema
 
@@ -63,14 +64,21 @@ async def _with_database[T](
 
 
 def run[T](
-    operation: Callable[[Settings], Awaitable[T]], *, purpose: Purpose = Purpose.COMMAND
+    operation: Callable[[Settings], Awaitable[T]],
+    *,
+    purpose: Purpose = Purpose.COMMAND,
+    exclusive: str | None = None,
 ) -> T:
     """Run an async operation against the database, turning business errors into messages.
 
     ``purpose``: an existing database is only migrated by ``db upgrade`` (and the server).
+    ``exclusive``: the command (as typed) needs the server stopped: it holds the server lock.
     """
     settings = load_settings()
     try:
+        if exclusive is not None:
+            with server_stopped(settings.database_url, exclusive):
+                return asyncio.run(_with_database(settings, operation, purpose))
         return asyncio.run(_with_database(settings, operation, purpose))
     except H42Error as exc:
         fail(exc.detail)

@@ -52,7 +52,7 @@ def upgrade() -> None:
         backup = str(prepared.backup) if prepared.backup is not None else None
         return prepared.status, prepared.applied, backup
 
-    before, applied, backup = run(operation, purpose=Purpose.INSPECT)
+    before, applied, backup = run(operation, purpose=Purpose.INSPECT, exclusive="db upgrade")
     if not applied:
         typer.echo(f"schema version: {before.version or '-'}: up to date, nothing to apply")
         return

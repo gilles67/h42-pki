@@ -70,12 +70,24 @@ def server_settings() -> Settings:
 
 def _serve_process() -> None:
     """Target of the reloader: a fresh process runs the whole launcher."""
-    from h42pki.errors import LabModeInProduction, RevocationNeedsListener
+    from h42pki.errors import (
+        LabModeInProduction,
+        MigrationFailed,
+        RevocationNeedsListener,
+        SchemaMismatch,
+        ServerRunning,
+    )
     from h42pki.server.run import run_server
 
     try:
         asyncio.run(run_server(server_settings()))
-    except (RevocationNeedsListener, LabModeInProduction) as exc:
+    except (
+        RevocationNeedsListener,
+        LabModeInProduction,
+        ServerRunning,
+        SchemaMismatch,
+        MigrationFailed,
+    ) as exc:
         fail(f"cannot start the server: {exc.detail}", code=2)
 
 
