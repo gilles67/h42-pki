@@ -58,6 +58,12 @@ class Instance:
             check=False,
         )
 
+    def admin_token(self, name: str = "tests", role: str = "admin") -> str:
+        """A token of the admin API, created by the CLI as an operator would (ADR-0022)."""
+        result = self.cli("token", "create", "--name", name, "--role", role)
+        assert result.returncode == 0, result.stderr
+        return result.stdout.strip()
+
     def serve(self) -> None:
         # A file rather than a pipe: nobody reads a pipe, and a full one blocks the server.
         with self.log.open("wb") as log:

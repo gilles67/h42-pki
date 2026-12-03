@@ -24,7 +24,7 @@ from h42pki.models import (
     Profile,
     RequestStatus,
 )
-from tests.conftest import IssueFactory, PrivateKeyFactory, RootFactory
+from tests.conftest import TEST_ACTOR, IssueFactory, PrivateKeyFactory, RootFactory
 from tests.x509_helpers import csr_pem, make_csr
 
 KeyFor = Callable[[KeyAlgorithm], SupportedPrivateKey]
@@ -102,7 +102,7 @@ async def test_serial_is_unique_per_issuer(client: AsyncClient) -> None:
         await Certificate.create(issuer=root, serial_hex="1f", **_certificate_values())
 
 
-async def test_audit_log_records_anonymous_actor(
+async def test_audit_log_records_the_actor(
     client: AsyncClient, make_root: RootFactory, issue: IssueFactory, key_for: KeyFor
 ) -> None:
     authority = await make_root()
@@ -112,7 +112,9 @@ async def test_audit_log_records_anonymous_actor(
     unused_key_id = response.json()["id"]
     await client.delete(f"/api/v1/private-keys/{unused_key_id}")
 
-    entries = await AuditLog.exclude(object_type="profile").order_by("timestamp")
+    entries = await AuditLog.exclude(object_type__in=["profile", "admin_token"]).order_by(
+        "timestamp"
+    )
 
     assert [(entry.action, entry.object_id) for entry in entries] == [
         ("authority.init", str(authority.id)),
@@ -121,7 +123,7 @@ async def test_audit_log_records_anonymous_actor(
         ("private_key.generate", unused_key_id),
         ("private_key.delete", unused_key_id),
     ]
-    assert {entry.actor for entry in entries} == {"anonymous"}
+    assert [entry.actor for entry in entries] == ["anonymous"] * 3 + [TEST_ACTOR] * 2
     for entry in entries:
         assert "PRIVATE KEY" not in str(entry.details)
         assert "encrypted_key" not in entry.details

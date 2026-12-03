@@ -25,6 +25,7 @@ from typer.testing import CliRunner
 from h42pki.cli import app
 from h42pki.cli._runtime import run
 from h42pki.config import ENV_PREFIX, Settings, get_settings
+from h42pki.core.admin_tokens import Role
 from h42pki.core.chain import fingerprint_of
 from h42pki.core.keys import KeyAlgorithm
 from h42pki.core.names import Subject
@@ -41,7 +42,7 @@ from h42pki.services import CertificateService, IssuanceService, PublicationServ
 from h42pki.services.federation_client import pinned_context
 from h42pki.services.subordinate import SubordinateService
 from tests.cli_helpers import plain
-from tests.conftest import TEST_PASSPHRASE
+from tests.conftest import TEST_PASSPHRASE, bearer
 from tests.integration.server.conftest import Running, free_port, wait_for
 from tests.integration.server.instance import Instance, listening
 from tests.x509_helpers import csr_pem, make_csr, name
@@ -85,6 +86,7 @@ def started(instance: Instance, root_pem: str) -> Parent:
     http = httpx.Client(
         base_url=f"https://127.0.0.1:{instance.https_port}",
         verify=ssl.create_default_context(cadata=root_pem),
+        headers={"Authorization": f"Bearer {instance.admin_token()}"},
     )
     chain = x509.load_pem_x509_certificates(http.get("/ca/chain.pem").content)
     return Parent(instance, root_pem, chain[0], http)
@@ -452,7 +454,8 @@ async def test_https_of_the_child_opens_after_activation(
             await wait_for(lambda: not running.launcher.status.https_waiting, "HTTPS")
         # The child is trusted from the root of the hierarchy.
         context = ssl.create_default_context(cadata=root.root_pem)
-        async with httpx.AsyncClient(verify=context) as https:
+        reader = await bearer("child-reader", Role.READ)
+        async with httpx.AsyncClient(verify=context, headers=reader) as https:
             health = (await https.get(running.https("/health"))).json()
             chain = await https.get(running.https("/ca/chain.pem"))
             authority_out = (await https.get(running.https("/api/v1/authority"))).json()

@@ -304,6 +304,8 @@ async def test_every_refused_token_gets_the_same_answer(
     client: AsyncClient, make_root: RootFactory, invite: Invite, ca_csr: str, key_for: KeyFor
 ) -> None:
     await make_root()
+    # More refusals than server.auth_failures_per_minute allows by default (then 429).
+    await SettingsService().set("server.auth_failures_per_minute", 100, actor="cli")
     url = f"{API}/enroll"
     body = {"csr_pem": ca_csr, "name": "child"}
     other_csr = csr_pem(make_csr(key_for(KeyAlgorithm.EC_P384), name(CN="Another CA")))

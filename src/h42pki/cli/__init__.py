@@ -19,6 +19,7 @@ from h42pki.cli import (
     profile,
     request,
     scep,
+    token,
 )
 from h42pki.cli import config as config_cli
 from h42pki.cli._runtime import fail, load_settings
@@ -41,6 +42,7 @@ app.add_typer(acme.app, name="acme")
 app.add_typer(request.app, name="request")
 app.add_typer(federation.app, name="federation")
 app.add_typer(config_cli.app, name="config")
+app.add_typer(token.app, name="token")
 app.command()(health.healthcheck)
 
 HOSTNAME_REQUIREMENT = (

@@ -372,3 +372,30 @@ class RequestOut(Schema):
             decided_at=request.decided_at,
             created_at=request.created_at,
         )
+
+
+# --- rate limits (ADR-0021) -------------------------------------------------------------------
+
+
+class RateLimitEntryOut(Schema):
+    category: str = Field(description="What is counted (est.auth, acme.new_order...).")
+    key: str = Field(description="For whom: client address (IPv6: its /64), account or name.")
+    capacity: int | None = Field(description="Events allowed per period; null for a lockout.")
+    period_seconds: int | None
+    remaining: int = Field(description="Events still allowed now.")
+    retry_after: int | None = Field(description="Seconds before the next allowed event.")
+    locked_until: datetime | None = Field(description="End of a lockout of an unknown name.")
+
+
+class LockedCredentialOut(Schema):
+    kind: str = Field(description="est_basic or scep_challenge.")
+    identifier: str = Field(description="EST user name or SCEP challenge ID.")
+    failed_attempts: int
+    locked_until: datetime
+
+
+class RateLimitsOut(Schema):
+    """Counters of this server process (lost at restart) and lockouts stored in the database."""
+
+    entries: list[RateLimitEntryOut]
+    locked_credentials: list[LockedCredentialOut]

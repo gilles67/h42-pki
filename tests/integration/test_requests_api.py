@@ -14,7 +14,7 @@ from h42pki.config import Settings
 from h42pki.core.keys import KeyAlgorithm, SupportedPrivateKey
 from h42pki.main import create_app
 from h42pki.models import Certificate, Profile
-from tests.conftest import RootFactory
+from tests.conftest import TEST_ACTOR, RootFactory
 from tests.integration.test_smoke_ca import download
 from tests.x509_helpers import csr_pem, make_csr, name
 
@@ -120,7 +120,7 @@ async def test_full_tls_server_flow(
     body = response.json()
     assert body["status"] == "issued"
     assert body["profile"] == "tls_server"
-    assert body["requester"] == "anonymous" and body["decided_by"] == "auto-approve"
+    assert body["requester"] == TEST_ACTOR and body["decided_by"] == "auto-approve"
     assert body["validity_truncated"] is False
     assert body["subject_dn"] == f"CN={HOST}"
     leaf = await download(client, body["certificate_id"])
@@ -164,7 +164,7 @@ async def test_sub_ca_approval(
 
     assert response.status_code == 200, response.text
     issued = response.json()
-    assert issued["status"] == "issued" and issued["decided_by"] == "anonymous"
+    assert issued["status"] == "issued" and issued["decided_by"] == TEST_ACTOR
     cert = await download(client, issued["certificate_id"])
     assert cert.extensions.get_extension_for_class(x509.BasicConstraints).value.path_length == 0
 

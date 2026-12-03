@@ -90,7 +90,8 @@ async def test_admin_api_stays_https_only(listener_client: dict[str, AsyncClient
 
     assert refused.status_code == 404
     assert "/favicon.ico" in refused.json()["detail"]
-    assert (await listener_client["https"].get("/api/v1/profiles")).status_code == 200
+    # Served over HTTPS, behind an admin token (ADR-0022).
+    assert (await listener_client["https"].get("/api/v1/profiles")).status_code == 401
 
 
 async def test_not_in_the_openapi(client: AsyncClient) -> None:

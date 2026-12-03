@@ -13,6 +13,7 @@ from h42pki.models.acme import (
     IdentifierType,
     OrderStatus,
 )
+from h42pki.models.admin_token import AdminToken
 from h42pki.models.audit import AuditLog
 from h42pki.models.authority import Authority, AuthorityKind, AuthorityStatus
 from h42pki.models.certificate import Certificate, CertificateStatus
@@ -41,6 +42,7 @@ __models__ = [
     AcmeOrder,
     AcmeAuthorization,
     AcmeChallenge,
+    AdminToken,
     AuditLog,
     Setting,
     SettingsRevision,
@@ -53,6 +55,7 @@ __all__ = [
     "AcmeChallenge",
     "AcmeNonce",
     "AcmeOrder",
+    "AdminToken",
     "AuditLog",
     "Authority",
     "AuthorityKind",

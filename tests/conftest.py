@@ -18,6 +18,7 @@ from httpx import ASGITransport, AsyncClient
 
 from h42pki.config import ENV_PREFIX, Settings, get_settings
 from h42pki.core import passwords
+from h42pki.core.admin_tokens import Role
 from h42pki.core.keys import (
     KeyAlgorithm,
     SupportedPrivateKey,
@@ -29,6 +30,7 @@ from h42pki.keystore import KeyStore, get_keystore
 from h42pki.main import create_app
 from h42pki.models import Authority, CertificateRequest, PrivateKey
 from h42pki.services import AuthorityService, IssuanceService
+from h42pki.services.admin_tokens import AdminTokenService
 
 PrivateKeyFactory = Callable[[], Awaitable[PrivateKey]]
 
@@ -81,13 +83,57 @@ def app(settings: Settings) -> FastAPI:
     return create_app(settings)
 
 
+TEST_TOKEN_NAME = "test-admin"  # noqa: S105 - a name, not a secret
+TEST_ACTOR = f"token:{TEST_TOKEN_NAME}"  # audit actor of the requests of ``client``
+
+
+async def bearer(name: str, role: Role) -> dict[str, str]:
+    """Authorization header of a new admin token (ADR-0022)."""
+    _, token = await AdminTokenService().create(name, role, expires_in_days=None, actor="cli")
+    return {"Authorization": f"Bearer {token}"}
+
+
 @pytest.fixture
-async def client(app: FastAPI) -> AsyncIterator[AsyncClient]:
-    async with (
-        LifespanManager(app) as manager,
-        AsyncClient(transport=ASGITransport(app=manager.app), base_url="http://testserver") as ac,
-    ):
+async def transport(app: FastAPI) -> AsyncIterator[ASGITransport]:
+    """The application started (lifespan), shared by the clients of a test."""
+    async with LifespanManager(app) as manager:
+        yield ASGITransport(app=manager.app)
+
+
+@pytest.fixture
+async def anon_client(transport: ASGITransport) -> AsyncIterator[AsyncClient]:
+    """The application without admin token: public routes, or authentication tests."""
+    async with AsyncClient(transport=transport, base_url="http://testserver") as ac:
         yield ac
+
+
+@pytest.fixture
+async def client(transport: ASGITransport) -> AsyncIterator[AsyncClient]:
+    """The application with an admin token of the admin role (``TEST_ACTOR`` in the audit)."""
+    headers = await bearer(TEST_TOKEN_NAME, Role.ADMIN)
+    async with AsyncClient(
+        transport=transport, base_url="http://testserver", headers=headers
+    ) as ac:
+        yield ac
+
+
+ClientForRole = Callable[[Role], Awaitable[AsyncClient]]
+
+
+@pytest.fixture
+async def client_with_role(transport: ASGITransport) -> AsyncIterator[ClientForRole]:
+    """``await client_with_role(Role.READ)``: a client with a token of that role."""
+    opened: list[AsyncClient] = []
+
+    async def make(role: Role) -> AsyncClient:
+        headers = await bearer(f"test-{role.value}-{len(opened)}", role)
+        other = AsyncClient(transport=transport, base_url="http://testserver", headers=headers)
+        opened.append(other)
+        return other
+
+    yield make
+    for other in opened:
+        await other.aclose()
 
 
 @pytest.fixture(scope="session")

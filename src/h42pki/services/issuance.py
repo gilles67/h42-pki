@@ -24,7 +24,14 @@ from h42pki.core.publication import (
     ocsp_url,
     validate_authority_name,
 )
-from h42pki.errors import Conflict, H42Error, MissingPassphrase, NoActiveAuthority, Unprocessable
+from h42pki.errors import (
+    Conflict,
+    Forbidden,
+    H42Error,
+    MissingPassphrase,
+    NoActiveAuthority,
+    Unprocessable,
+)
 from h42pki.keystore import KEY_OPERATIONS_REQUIREMENT, KeyStore, StoredKey
 from h42pki.models import (
     AuditLog,
@@ -43,6 +50,8 @@ from h42pki.models import (
 from h42pki.services.authority import AuthorityService
 from h42pki.services.profiles import ProfileService, spec_of
 from h42pki.services.x509_fields import signed_fields
+
+CA_ROLE_REQUIRED = "a CA certificate (profile sub_ca) needs the admin role"
 
 AUTO_APPROVE = "auto-approve"
 SYSTEM_ACTOR = "system"
@@ -159,6 +168,7 @@ class IssuanceService:
         sealed_csr: bool = False,
         on_recorded: Callable[[CertificateRequest], Awaitable[None]] | None = None,
         force_manual: bool = False,
+        allow_ca: bool = True,
     ) -> CertificateRequest:
         """Record a request; issue it at once when the profile auto-approves.
 
@@ -171,10 +181,14 @@ class IssuanceService:
         records the request (consumes a SCEP challenge; raising cancels everything).
         ``force_manual``: the request waits for a decision even if the profile auto-approves
         (``acme.manual_approval``, ADR-0020).
+        ``allow_ca``: false for a caller that may not ask for a CA certificate (admin API token
+        below the admin role, ADR-0022): a sub_ca request is then refused (403).
 
         The request is checked against the profile and the active CA before being stored: a
         request that could never be issued is refused (422) instead of waiting for a decision.
         """
+        if not allow_ca and profile_name == SUB_CA_PROFILE:
+            raise Forbidden(CA_ROLE_REQUIRED)
         prepared = await self._prepare(
             csr=csr,
             profile_name=profile_name,
@@ -412,9 +426,13 @@ class IssuanceService:
             held_key=HeldKey(stored, key_algorithm, purpose),
         )
 
-    async def approve(self, request_id: UUID, *, actor: str) -> CertificateRequest:
+    async def approve(
+        self, request_id: UUID, *, actor: str, allow_ca: bool = True
+    ) -> CertificateRequest:
         request = await self._pending(request_id)
         profile = await Profile.get(id=request.profile_id)
+        if not allow_ca and profile.name == SUB_CA_PROFILE:
+            raise Forbidden(CA_ROLE_REQUIRED)
         if profile.name in await ProfileService.disabled():
             raise Conflict(
                 f"profile {profile.name!r} is disabled on this CA: the request can only be rejected"

@@ -96,3 +96,8 @@ async def clear_failures(credential: EnrollmentCredential) -> None:
         credential.failed_attempts = 0
         credential.last_failure_at = None
         credential.locked_until = None
+
+
+async def locked_credentials(now: datetime) -> list[EnrollmentCredential]:
+    """EST accounts and SCEP challenges locked right now (``GET /api/v1/rate-limits``)."""
+    return await EnrollmentCredential.filter(locked_until__gt=now).order_by("locked_until")

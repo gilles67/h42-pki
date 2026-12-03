@@ -1,4 +1,4 @@
-"""``/api/v1/acme/accounts``: ACME accounts, no authentication until the release (ADR-0008)."""
+"""``/api/v1/acme/accounts``: ACME accounts (role operator to change, ADR-0022)."""
 
 from datetime import datetime
 from uuid import UUID
@@ -6,7 +6,7 @@ from uuid import UUID
 from fastapi import APIRouter
 from pydantic import Field
 
-from h42pki.api.admin.deps import Actor
+from h42pki.api.admin.auth import READ, OperatorActor
 from h42pki.api.admin.schemas import Schema
 from h42pki.api.problems import PROBLEM_RESPONSES
 from h42pki.models import AccountStatus, AcmeAccount, AcmeOrder
@@ -43,18 +43,18 @@ class AcmeAccountOut(Schema):
         )
 
 
-@router.get("")
+@router.get("", dependencies=[READ])
 async def list_accounts() -> list[AcmeAccountOut]:
     return [await AcmeAccountOut.from_model(a) for a in await AccountService.list()]
 
 
-@router.get("/{account_id}")
+@router.get("/{account_id}", dependencies=[READ])
 async def get_account(account_id: UUID) -> AcmeAccountOut:
     return await AcmeAccountOut.from_model(await AccountService.get(account_id))
 
 
 @router.post("/{account_id}/deactivate")
-async def deactivate_account(account_id: UUID, actor: Actor) -> AcmeAccountOut:
+async def deactivate_account(account_id: UUID, actor: OperatorActor) -> AcmeAccountOut:
     """The account can no longer sign any request (RFC 8555 section 7.3.6); final."""
     return await AcmeAccountOut.from_model(
         await AccountService().deactivate(account_id, actor=actor)

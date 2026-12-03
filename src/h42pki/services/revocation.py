@@ -14,8 +14,8 @@ from cryptography import x509
 from tortoise.transactions import in_transaction
 
 from h42pki.core.crl import check_invalidity_date, revocation_reason
-from h42pki.core.profiles import SERVICE_TLS_PROFILE
-from h42pki.errors import Conflict, H42Error, MissingPassphrase
+from h42pki.core.profiles import SERVICE_TLS_PROFILE, SUB_CA_PROFILE
+from h42pki.errors import Conflict, Forbidden, H42Error, MissingPassphrase
 from h42pki.keystore import KEY_OPERATIONS_REQUIREMENT, KeyStore
 from h42pki.models import (
     AuditLog,
@@ -33,6 +33,14 @@ log = logging.getLogger(__name__)
 RevocationListener = Callable[[UUID, str], None]
 
 
+def _is_ca_certificate(certificate: Certificate) -> bool:
+    """The certificate of a CA, or one issued by the sub_ca profile."""
+    profile = certificate.profile
+    return certificate.authority_id is not None or (
+        profile is not None and profile.name == SUB_CA_PROFILE
+    )
+
+
 class RevocationService:
     def __init__(
         self, keystore: KeyStore | None = None, *, on_revoked: RevocationListener | None = None
@@ -48,8 +56,13 @@ class RevocationService:
         reason: x509.ReasonFlags | str,
         invalidity_date: datetime | None = None,
         actor: str,
+        allow_ca: bool = True,
     ) -> Certificate:
-        """Revoke a certificate issued by a local CA; 409 when it cannot be, 422 bad input."""
+        """Revoke a certificate issued by a local CA; 409 when it cannot be, 422 bad input.
+
+        ``allow_ca``: false for a caller that may not revoke a CA certificate (admin API token
+        below the admin role, ADR-0022): 403 for one.
+        """
         now = datetime.now(UTC)
         flag = reason if isinstance(reason, x509.ReasonFlags) else revocation_reason(reason)
         if isinstance(reason, x509.ReasonFlags):
@@ -58,6 +71,8 @@ class RevocationService:
         certificate = await Certificate.get(id=certificate_id).prefetch_related(
             "issuer", "profile", "authority"
         )
+        if not allow_ca and _is_ca_certificate(certificate):
+            raise Forbidden("revoking a CA certificate needs the admin role")
         issuer = self._check_revocable(certificate)
         if issuer.crl_enabled and self._keystore is None:
             # Refused before anything changes: a revocation is never left out of the CRL.

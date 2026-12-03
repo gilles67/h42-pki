@@ -14,7 +14,7 @@ from httpx import AsyncClient
 
 from h42pki.core.keys import KeyAlgorithm, SupportedPrivateKey
 from h42pki.models import AuditLog, Authority, Certificate, PrivateKey
-from tests.conftest import TEST_PASSPHRASE, IssueFactory, RootFactory
+from tests.conftest import TEST_ACTOR, TEST_PASSPHRASE, IssueFactory, RootFactory
 from tests.x509_helpers import csr_pem, make_csr, name
 
 KeyFor = Callable[[KeyAlgorithm], SupportedPrivateKey]
@@ -204,7 +204,7 @@ async def test_regression_B35_refused_requests_are_audited(
 
     assert refused.status_code == garbage.status_code == 422
     entries = await AuditLog.filter(action="request.refuse").order_by("timestamp")
-    assert [entry.actor for entry in entries] == ["anonymous", "anonymous"]
+    assert [entry.actor for entry in entries] == [TEST_ACTOR, TEST_ACTOR]
     first, second = (entry.details for entry in entries)
     der = csr.public_bytes(serialization.Encoding.DER)
     assert first == {

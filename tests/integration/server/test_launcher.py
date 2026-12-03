@@ -18,7 +18,9 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 
 from h42pki.config import Settings
+from h42pki.core.admin_tokens import Role
 from h42pki.services.settings import SettingsService
+from tests.conftest import bearer
 from tests.integration.server.conftest import Pki, wait_for
 
 PkiFactory = Callable[[], Awaitable[Pki]]
@@ -69,8 +71,10 @@ def _keep_alive_get(tls: ssl.SSLSocket, path: str) -> int:
     return int(head.split(b" ", 2)[1])
 
 
-async def get(url: str, *, verify: ssl.SSLContext | bool = True) -> httpx.Response:
-    async with httpx.AsyncClient(verify=verify, timeout=5) as http:
+async def get(
+    url: str, *, verify: ssl.SSLContext | bool = True, headers: dict[str, str] | None = None
+) -> httpx.Response:
+    async with httpx.AsyncClient(verify=verify, timeout=5, headers=headers) as http:
         return await http.get(url)
 
 
@@ -156,8 +160,9 @@ async def test_u5_u6_route_split(
         await running.wait_https()
         context = pki.context()
 
-        refused = await get(running.http("/api/v1/authority"))  # U5
-        served = await get(running.https("/api/v1/authority"), verify=context)  # U6
+        token = await bearer("launcher", Role.READ)
+        refused = await get(running.http("/api/v1/authority"), headers=token)  # U5
+        served = await get(running.https("/api/v1/authority"), verify=context, headers=token)  # U6
 
         assert refused.status_code == 404
         assert refused.headers["content-type"] == "application/problem+json"
@@ -165,8 +170,9 @@ async def test_u5_u6_route_split(
         assert served.status_code == 200
         assert served.json()["name"] == "test-root"
         for path in ("/docs", "/openapi.json", "/api/v1/config", "/api/v1/profiles"):
-            assert (await get(running.http(path))).status_code == 404, path
-            assert (await get(running.https(path), verify=context)).status_code == 200, path
+            assert (await get(running.http(path), headers=token)).status_code == 404, path
+            served = await get(running.https(path), verify=context, headers=token)
+            assert served.status_code == 200, path
         public = ("/", "/health", "/favicon.ico", "/ca/test-root.crt", "/ca/test-root.pem")
         for path in (*public, "/ca/chain.pem"):
             assert (await get(running.http(path))).status_code == 200, path

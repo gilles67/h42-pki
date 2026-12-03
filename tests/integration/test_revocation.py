@@ -31,7 +31,7 @@ from h42pki.services.crl import CrlService
 from h42pki.services.issuance import ChildCa
 from h42pki.services.revocation import RevocationService
 from h42pki.services.tls_service import TlsServiceManager
-from tests.conftest import IssueFactory, RootFactory
+from tests.conftest import TEST_ACTOR, IssueFactory, RootFactory
 from tests.x509_helpers import csr_pem, make_csr, name
 
 KeyFor = Callable[[KeyAlgorithm], Any]
@@ -309,7 +309,7 @@ async def test_api_revoke_then_crl_metadata(
     assert crl.json()["entries"] == 1 and crl.json()["crl_number"] == 1
     assert crl.json()["url"] == "http://pki.example.test/crl/test-root.crl"
     entry = await AuditLog.get(action="certificate.revoke")
-    assert entry.actor == "anonymous"
+    assert entry.actor == TEST_ACTOR
 
 
 @pytest.mark.parametrize(

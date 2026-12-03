@@ -35,7 +35,7 @@ from tests.acme_fixtures import (
     registered,
     validate_all,
 )
-from tests.conftest import RootFactory
+from tests.conftest import TEST_ACTOR, RootFactory
 
 ROUTES = [
     ("GET", "/acme/directory"),
@@ -769,4 +769,4 @@ async def test_admin_accounts(acme_client: AcmeClient, client: AsyncClient, app:
     assert problem(after) == "unauthorized"
     assert missing.status_code == 404
     entry = await AuditLog.filter(action="acme.account.deactivate").first()
-    assert entry is not None and entry.actor == "anonymous"
+    assert entry is not None and entry.actor == TEST_ACTOR

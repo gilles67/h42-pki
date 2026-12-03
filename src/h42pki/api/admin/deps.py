@@ -1,4 +1,4 @@
-"""FastAPI dependencies of the admin API."""
+"""FastAPI dependencies of the admin API (authentication and roles: ``api/admin/auth.py``)."""
 
 from typing import Annotated
 
@@ -16,11 +16,6 @@ from h42pki.services import (
 )
 from h42pki.services.crl import CrlService
 from h42pki.services.revocation import RevocationListener, RevocationService
-
-
-def current_actor() -> str:
-    """Identity recorded in the audit log; replaced by real authentication before release."""
-    return "anonymous"
 
 
 def app_settings(request: Request) -> Settings:
@@ -73,7 +68,6 @@ def settings_service() -> SettingsService:
     return SettingsService()
 
 
-Actor = Annotated[str, Depends(current_actor)]
 AuthorityServiceDep = Annotated[AuthorityService, Depends(authority_service)]
 IssuanceServiceDep = Annotated[IssuanceService, Depends(issuance_service)]
 ProfileServiceDep = Annotated[ProfileService, Depends(profile_service)]

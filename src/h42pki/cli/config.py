@@ -1,6 +1,6 @@
 """`h42pki config …`: runtime settings stored in the database (ADR-0011).
 
-The CLI is the only writer until the API has authentication (ADR-0008): the server reads the
+The CLI is the only writer (the API reads, ADR-0011, ADR-0022): the server reads the
 database and picks the change up by itself (hot), restarts a listener, or needs a restart of the
 container, depending on the level of the setting.
 """

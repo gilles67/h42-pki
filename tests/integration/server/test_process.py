@@ -53,19 +53,24 @@ def test_https_opens_after_authority_init_and_stops_cleanly(
 
     root = server.cli("authority", "export").stdout
     context = ssl.create_default_context(cadata=root)
+    token = server.admin_token(role="read")
     https = httpx.Client(verify=context)
     health = https.get(f"https://127.0.0.1:{server.https_port}/health").json()
     assert health["listeners"] == ["http", "https"]  # U13: one process serves both
     not_after = datetime.fromisoformat(health["https_certificate"]["not_after"])
     assert abs(not_after - (datetime.now(UTC) + timedelta(days=47))) < timedelta(minutes=10)
     http_admin = httpx.get(f"http://127.0.0.1:{server.http_port}/api/v1/authority")
-    https_admin = https.get(f"https://127.0.0.1:{server.https_port}/api/v1/authority")
+    admin_url = f"https://127.0.0.1:{server.https_port}/api/v1/authority"
+    https_admin = https.get(admin_url, headers={"Authorization": f"Bearer {token}"})
+    anonymous = https.get(admin_url)
     assert (http_admin.status_code, https_admin.status_code) == (404, 200)
+    assert anonymous.status_code == 401  # ADR-0022
     https.close()
     healthy, message = check(server.settings())
     assert healthy, message
 
     code, output = server.stop()
+    assert token not in output  # never logged
 
     if POSIX:  # U14: clean stop of both servers on SIGTERM
         assert code == 0, output
