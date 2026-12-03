@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from h42pki.config import ENV_PREFIX
 from h42pki.errors import ServerRunning
 from h42pki.server.lock import ServerLock, lock_path, server_stopped
 from tests.integration.server.instance import CLI, Instance, listening
@@ -68,3 +69,24 @@ def test_running_server_holds_the_lock(server: Instance) -> None:
     assert code == 0
     after = server.cli("db", "upgrade")
     assert after.returncode == 0, after.stderr  # released when the server stops
+
+
+def test_wrong_passphrase_stops_the_server_early(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """B66: exit 2 with a clear message, before any heartbeat (no half "healthy" server)."""
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))  # heartbeat path of the instance
+    server = Instance(tmp_path)
+    init = server.cli("authority", "init", "--name", "home42-root", "--common-name", "Root CA")
+    assert init.returncode == 0, init.stderr
+    server.env[f"{ENV_PREFIX}CA_PASSPHRASE"] = "not the passphrase of this CA"
+
+    result = subprocess.run(  # noqa: S603 - our own CLI
+        [*CLI, "serve"], env=server.env, capture_output=True, text=True, timeout=60, check=False
+    )
+
+    assert result.returncode == 2
+    assert "the passphrase does not open the CA key of this database" in result.stderr
+    assert "not the passphrase of this CA" not in result.stderr
+    assert not server.heartbeat.exists()
+    assert "Traceback" not in result.stderr

@@ -142,3 +142,9 @@ class ServerRunning(Conflict):
     """The exclusive lock of `h42pki serve` is held: the command needs the server stopped."""
 
     title = "Server Running"
+
+
+class WrongPassphrase(ServiceUnavailable):
+    """The configured passphrase does not open the keys of this database."""
+
+    title = "Wrong Passphrase"

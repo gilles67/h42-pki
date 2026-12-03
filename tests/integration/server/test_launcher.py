@@ -19,7 +19,9 @@ from cryptography.x509.oid import NameOID
 
 from h42pki.config import Settings
 from h42pki.core.admin_tokens import Role
+from h42pki.core.errors import InvalidPassphrase
 from h42pki.services.settings import SettingsService
+from h42pki.services.tls_service import TlsServiceManager
 from tests.conftest import bearer
 from tests.integration.server.conftest import Pki, wait_for
 
@@ -465,3 +467,31 @@ async def test_http_port_in_use_stops_the_launcher(
         with pytest.raises(ListenerError, match="cannot listen"):
             async with run_launcher(settings):
                 pass  # pragma: no cover
+
+
+async def test_https_retries_when_its_key_cannot_be_loaded(
+    run_launcher: Any,
+    server_settings: SettingsFactory,
+    make_pki: PkiFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """B66: an error while loading the HTTPS key used to kill the supervisor without a word."""
+    original = TlsServiceManager.material
+    # Twice: the renewal check loads the key too (and logs its own failure), then the supervisor.
+    failures = [InvalidPassphrase("the private key cannot be decrypted") for _ in range(2)]
+
+    async def flaky(self: TlsServiceManager, certificate: Any) -> Any:
+        if failures:
+            raise failures.pop()
+        return await original(self, certificate)
+
+    monkeypatch.setattr(TlsServiceManager, "material", flaky)
+    pki = await make_pki()
+    async with run_launcher(server_settings()) as running:
+        await running.wait_https()
+
+        response = await get(running.https("/health"), verify=pki.context())
+
+    assert response.status_code == 200 and failures == []
+    assert "HTTPS cannot load its certificate key" in caplog.text

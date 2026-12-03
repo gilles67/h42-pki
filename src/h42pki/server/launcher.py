@@ -31,6 +31,7 @@ from fastapi import FastAPI
 
 from h42pki.config import Settings
 from h42pki.core.settings_schema import SETTINGS, ApplyLevel, RuntimeSettings, value_of
+from h42pki.errors import H42Error
 from h42pki.heartbeat import (
     HEARTBEAT_INTERVAL_SECONDS,
     heartbeat_path,
@@ -242,16 +243,20 @@ class Launcher:
         manager, renewal = self._manager, self._renewal
         if manager is None or renewal is None:  # pragma: no cover - set with https_enabled
             return
-        certificate: Certificate | None = None
         waiting_logged = False
         self.status.https_waiting = True
-        while certificate is None:
+        while True:
             result = await renewal.check()
             certificate = result.certificate if result is not None else None
             self.status.renewal_failing = renewal.state.failing
             if certificate is not None:
-                break
-            if not waiting_logged and result is not None:
+                try:
+                    self._material = await manager.material(certificate)
+                    break
+                except H42Error as exc:  # B66: the task used to die without a word
+                    self.status.renewal_failing = True
+                    log.error("HTTPS cannot load its certificate key: %s; retrying", exc.detail)
+            elif not waiting_logged and result is not None:
                 log.warning(
                     "HTTPS waits for an active CA (run `h42pki authority init`); only HTTP is "
                     "served meanwhile"
@@ -259,7 +264,6 @@ class Launcher:
                 waiting_logged = True
             if await self._sleep(stop, self._tls_wait):
                 return
-        self._material = await manager.material(certificate)
         self._set_certificate_status()
         async with self._lock:
             await self._start("https")

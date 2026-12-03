@@ -76,6 +76,7 @@ def _serve_process() -> None:
         RevocationNeedsListener,
         SchemaMismatch,
         ServerRunning,
+        WrongPassphrase,
     )
     from h42pki.server.run import run_server
 
@@ -87,6 +88,7 @@ def _serve_process() -> None:
         ServerRunning,
         SchemaMismatch,
         MigrationFailed,
+        WrongPassphrase,
     ) as exc:
         fail(f"cannot start the server: {exc.detail}", code=2)
 

@@ -17,6 +17,7 @@ from h42pki.server.launcher import Launcher
 from h42pki.server.lock import SERVING_MESSAGE, lock_for
 from h42pki.services.authority import AuthorityService
 from h42pki.services.database import Purpose, prepare_schema
+from h42pki.services.passphrase import check_passphrase
 from h42pki.services.profiles import ProfileService
 from h42pki.services.settings import SettingsService, check_lab_mode
 
@@ -66,10 +67,13 @@ async def run_server(settings: Settings, stop: asyncio.Event | None = None) -> N
         await AuthorityService.check_serving(idle=settings.idle)
         # ACME lab mode (no validation) never runs in production (ADR-0020).
         await check_lab_mode()
+        # A wrong passphrase stops here, before any heartbeat (B66, ADR-0023).
+        keystore = get_keystore(settings)
+        await check_passphrase(keystore)
         runtime = await SettingsService().effective()
         configure_logging(runtime.logging.format, runtime.logging.level)
         app = create_app(settings, manage_database=False)
-        launcher = Launcher(settings, app, get_keystore(settings))
+        launcher = Launcher(settings, app, keystore)
         await launcher.run(stop)
     finally:
         with suppress(Exception):
