@@ -10,19 +10,20 @@ import os
 import sqlite3
 from contextlib import closing
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from pathlib import Path
 
 from tortoise.backends.base.config_generator import expand_db_url
 
-from h42pki.core.backups import BackupKind, backup_name, backups_to_delete
+from h42pki.core.backups import BackupKind, backup_name, backups_to_delete, parse_backup_name
 from h42pki.core.errors import InvalidPassphrase
 from h42pki.errors import ServiceUnavailable
 from h42pki.keystore import KeyStore
 from h42pki.models import AuditLog
 
 BACKUP_DIRECTORY = "backups"
+SYSTEM_ACTOR = "system"  # automatic backups and their rotation
 BUSY_TIMEOUT_SECONDS = 30.0
 
 
@@ -228,3 +229,54 @@ async def verify_backup(path: Path, keystore: KeyStore, code: list[str]) -> Veri
             continue
         opened += 1
     return Verification("ok", applied, compare_versions(applied, code), len(keys), opened)
+
+
+async def periodic_backup(database_url: str, *, now: datetime | None = None) -> Backup | None:
+    """The automatic backup when the last one is ``backup.interval_hours`` old, then rotation.
+
+    The age is read on the files, so a restart neither skips nor repeats a backup. Rotation runs
+    on every pass: ``backup.keep`` automatic and ``backup.pre_migration_keep`` pre-migration
+    backups; manual, pre-restore and pre-passphrase backups are never deleted.
+    """
+    from h42pki.services.schema import current_version
+    from h42pki.services.settings import SettingsService
+
+    database = database_file(database_url)
+    if database is None:
+        return None
+    settings = (await SettingsService().effective()).backup
+    now = now or datetime.now(UTC)
+    made: Backup | None = None
+    if settings.enabled and _due(database, now, settings.interval_hours):
+        made = await create_backup(
+            database, BackupKind.AUTO, version=await current_version(), actor=SYSTEM_ACTOR
+        )
+    deleted = [
+        *await asyncio.to_thread(rotate, database, BackupKind.AUTO, settings.keep),
+        *await asyncio.to_thread(
+            rotate, database, BackupKind.PRE_MIGRATION, settings.pre_migration_keep
+        ),
+    ]
+    if deleted:
+        await AuditLog.record(
+            actor=SYSTEM_ACTOR,
+            action="db.backup.delete",
+            object_type="database",
+            object_id="batch" if len(deleted) > 1 else deleted[0],
+            details={"deleted": deleted},
+        )
+    return made
+
+
+def _due(database: Path, now: datetime, interval_hours: int) -> bool:
+    folder = backups_directory(database)
+    latest = max(
+        (
+            backup.created_at
+            for entry in (folder.iterdir() if folder.is_dir() else [])
+            if (backup := parse_backup_name(entry.name)) is not None
+            and backup.kind is BackupKind.AUTO
+        ),
+        default=None,
+    )
+    return latest is None or now - latest >= timedelta(hours=interval_hours)

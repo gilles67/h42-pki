@@ -76,6 +76,10 @@ EXPECTED_LEVELS = {
     "acme.dns_resolvers": ("hot", ()),
     "logging.level": ("hot", ()),
     "logging.format": ("process", ()),
+    "backup.enabled": ("hot", ()),
+    "backup.interval_hours": ("hot", ()),
+    "backup.keep": ("hot", ()),
+    "backup.pre_migration_keep": ("hot", ()),
 }
 
 
@@ -115,6 +119,8 @@ def test_defaults() -> None:
     assert settings.server.client_trust_anchors == []
     assert settings.logging.level == "info"
     assert settings.logging.format == "text"
+    assert (settings.backup.enabled, settings.backup.interval_hours) == (True, 24)
+    assert (settings.backup.keep, settings.backup.pre_migration_keep) == (7, 5)
     assert (settings.crl.validity_hours, settings.crl.regenerate_before_hours) == (168, 48)
     assert settings.ocsp.response_validity_hours == 24
     assert (settings.est.enabled, settings.est.default_profile) == (False, "")
@@ -153,6 +159,8 @@ def test_build_and_read_values() -> None:
         ({"server.client_trust_anchors": ["not a certificate"]}, "one PEM certificate"),
         ({"logging.level": "verbose"}, "debug"),
         ({"logging.format": "xml"}, "text"),
+        ({"backup.keep": 0}, "greater than or equal to 1"),
+        ({"backup.interval_hours": 721}, "less than or equal to 720"),
     ],
 )
 def test_invalid_values(values: dict[str, object], message: str) -> None:

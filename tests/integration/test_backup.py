@@ -3,6 +3,8 @@
 import asyncio
 import sqlite3
 import stat
+from collections.abc import AsyncIterator
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -12,11 +14,12 @@ from typer.testing import CliRunner
 
 from h42pki.cli import app
 from h42pki.config import ENV_PREFIX, get_settings
-from h42pki.core.backups import BackupKind
+from h42pki.core.backups import BackupKind, backup_name
 from h42pki.db import config_for_url
 from h42pki.models import AuditLog
-from h42pki.services.backup import create_backup, integrity
+from h42pki.services.backup import create_backup, integrity, periodic_backup
 from h42pki.services.schema import apply_migrations
+from h42pki.services.settings import SettingsService
 from tests.cli_helpers import plain
 from tests.conftest import TEST_PASSPHRASE
 
@@ -156,3 +159,69 @@ def test_backup_without_database(database: Path) -> None:
 
     assert result.exit_code == 1 and "no database" in plain(result)
     assert not database.exists()
+
+
+# --- automatic backups and rotation -------------------------------------------------------------
+
+
+@pytest.fixture
+async def live(tmp_path: Path) -> AsyncIterator[Path]:
+    database = tmp_path / "h42pki.sqlite3"
+    await Tortoise.init(config=config_for_url(f"sqlite://{database.as_posix()}"))
+    await apply_migrations()
+    yield database
+    await Tortoise.close_connections()
+
+
+def _url(database: Path) -> str:
+    return f"sqlite://{database.as_posix()}"
+
+
+def _names(database: Path) -> list[str]:
+    return sorted(entry.name for entry in (database.parent / "backups").iterdir())
+
+
+async def test_automatic_backup_only_when_due(live: Path) -> None:
+    now = datetime.now(UTC)
+
+    first = await periodic_backup(_url(live), now=now)
+    again = await periodic_backup(_url(live), now=now + timedelta(hours=23))
+    due = await periodic_backup(_url(live), now=now + timedelta(hours=24, seconds=1))
+
+    assert first is not None and first.kind is BackupKind.AUTO and again is None
+    assert due is not None and len(_names(live)) == 2
+    assert first.path.name.startswith("auto-") and first.version == "0001_initial"
+    assert await AuditLog.filter(action="db.backup", actor="system").count() == 2
+
+
+async def test_rotation_spares_manual_and_pre_migration_backups(live: Path) -> None:
+    folder = live.parent / "backups"
+    folder.mkdir()
+    old = datetime.now(UTC) - timedelta(days=30)
+    autos = [
+        backup_name(BackupKind.AUTO, old + timedelta(days=d), "0001_initial") for d in range(3)
+    ]
+    kept = [
+        backup_name(BackupKind.MANUAL, old, "0001_initial"),
+        backup_name(BackupKind.PRE_RESTORE, old, "0001_initial"),
+        backup_name(BackupKind.PRE_PASSPHRASE, old, "0001_initial"),
+        *[backup_name(BackupKind.PRE_MIGRATION, old + timedelta(days=d), "x") for d in range(3)],
+    ]
+    for name in [*autos, *kept]:
+        (folder / name).write_bytes(b"")
+    await SettingsService().set("backup.keep", 2, actor="test")
+    await SettingsService().set("backup.pre_migration_keep", 3, actor="test")
+
+    made = await periodic_backup(_url(live))  # the newest auto is 28 days old: due
+
+    assert made is not None
+    assert _names(live) == sorted([made.path.name, autos[2], *kept])
+    entry = await AuditLog.get(action="db.backup.delete")
+    assert sorted(entry.details["deleted"]) == sorted(autos[:2])
+
+
+async def test_disabled_automatic_backups(live: Path) -> None:
+    await SettingsService().set("backup.enabled", False, actor="test")
+
+    assert await periodic_backup(_url(live)) is None
+    assert not (live.parent / "backups").exists()

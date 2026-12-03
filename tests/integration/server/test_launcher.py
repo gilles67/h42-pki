@@ -396,7 +396,8 @@ async def test_idle_mode(
 async def test_scheduled_tasks_run_in_idle_mode(
     run_launcher: Any, server_settings: SettingsFactory, make_root: Any
 ) -> None:
-    """CRL, expired status and purge run at start-up, without any listener (ADR-0017)."""
+    """CRL, expired status, purge and backup run at start-up, without any listener (ADR-0017);
+    parent_check waits a minute."""
     from h42pki.models import Crl
 
     await make_root()  # no CRL: idle mode is allowed
@@ -411,8 +412,9 @@ async def test_scheduled_tasks_run_in_idle_mode(
             "scep_ra",
             "acme",
             "ratelimit",
+            "backup",  # in memory here: nothing to back up (ADR-0023)
         }
-        started = [tasks[name] for name in ("crl", "expiry", "purge")]  # parent_check waits
+        started = [tasks[name] for name in ("crl", "expiry", "purge", "backup")]
         await wait_for(lambda: all(state.last_run for state in started), "the tasks")
         assert not any(state.failing for state in tasks.values())
     assert await Crl.all().count() == 0

@@ -724,6 +724,37 @@ class LoggingSettings(_Section):
     )
 
 
+class BackupSettings(_Section):
+    """Automatic backups of the database (ADR-0023)."""
+
+    enabled: bool = _setting(
+        True,
+        apply=ApplyLevel.HOT,
+        description="Back up the database periodically into <database folder>/backups.",
+    )
+    interval_hours: int = _setting(
+        24,
+        apply=ApplyLevel.HOT,
+        description="Hours between two automatic backups (age of the last one, restarts included).",
+        ge=1,
+        le=720,
+    )
+    keep: int = _setting(
+        7,
+        apply=ApplyLevel.HOT,
+        description="Automatic backups kept; older ones are deleted (manual ones never are).",
+        ge=1,
+        le=365,
+    )
+    pre_migration_keep: int = _setting(
+        5,
+        apply=ApplyLevel.HOT,
+        description="Backups made before a migration that are kept (their own rotation).",
+        ge=1,
+        le=100,
+    )
+
+
 class RuntimeSettings(_Section):
     """All runtime settings, by section. ``RuntimeSettings()`` holds the code defaults."""
 
@@ -736,6 +767,7 @@ class RuntimeSettings(_Section):
     scep: ScepSettings = Field(default_factory=ScepSettings)
     acme: AcmeSettings = Field(default_factory=AcmeSettings)
     logging: LoggingSettings = Field(default_factory=LoggingSettings)
+    backup: BackupSettings = Field(default_factory=BackupSettings)
 
 
 @dataclass(frozen=True)
