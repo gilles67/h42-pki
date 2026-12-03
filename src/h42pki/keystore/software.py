@@ -78,3 +78,15 @@ class SoftwareKeyStore:
 
     async def open(self, sealed: bytes) -> bytes:
         return await asyncio.to_thread(open_sealed, sealed, self._secret())
+
+    # --- passphrase change (ADR-0023) ------------------------------------------------------
+    # Only between two software key stores: the key never leaves this module in clear.
+
+    async def rewrap(self, stored: bytes, target: "SoftwareKeyStore") -> bytes:
+        """``stored`` (under this passphrase) encrypted again under the passphrase of ``target``."""
+        key = await self.load(stored)
+        return await asyncio.to_thread(serialize_encrypted, key, target._secret())
+
+    async def reseal(self, sealed: bytes, target: "SoftwareKeyStore") -> bytes:
+        """``sealed`` (under this passphrase) sealed again under the passphrase of ``target``."""
+        return await target.seal(await self.open(sealed))
