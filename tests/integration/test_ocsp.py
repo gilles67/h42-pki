@@ -19,7 +19,8 @@ from httpx import AsyncClient, Response
 from h42pki.api.listener import served_over_http
 from h42pki.core.keys import KeyAlgorithm
 from h42pki.keystore import KeyStore
-from h42pki.models import Authority, Certificate
+from h42pki.models import AuditLog, Authority, Certificate
+from h42pki.services import ocsp as ocsp_service_module
 from h42pki.services.crl import CrlService
 from h42pki.services.revocation import RevocationService
 from h42pki.services.settings import SettingsService
@@ -173,6 +174,40 @@ async def test_nonce_is_echoed_and_never_cached(
     assert first.headers["cache-control"] == "no-store"
     assert first.content != second.content  # signed again: thisUpdate or signature differ
     assert len(app.state.ocsp_cache) == 0
+
+
+async def test_nonce_beyond_limit_gets_cached_answer(
+    client: AsyncClient,
+    make_root: RootFactory,
+    issue: IssueFactory,
+    key_for: KeyFor,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """B54: past ocsp.nonce_requests_per_minute the nonce is ignored, the cached answer served
+    without a new signature (RFC 8954 section 4), and the excess audited once."""
+    _, root, leaf, _ = await setup(make_root, issue, key_for)
+    await SettingsService().set("ocsp.nonce_requests_per_minute", 2, actor="cli")
+    signatures = 0
+    original = ocsp_service_module.build_response
+
+    def counting(*args: Any, **kwargs: Any) -> Any:
+        nonlocal signatures
+        signatures += 1
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(ocsp_service_module, "build_response", counting)
+    cached = await post(client, request_der(leaf, root))
+    with_nonce = [
+        await post(client, request_der(leaf, root, nonce=os.urandom(16))) for _ in range(4)
+    ]
+
+    for response in with_nonce[:2]:
+        assert verified(response, root).extensions.get_extension_for_class(x509.OCSPNonce)
+    for response in with_nonce[2:]:
+        assert response.content == cached.content  # no nonce, byte for byte the cached answer
+    assert signatures == 3  # the cached answer and the two nonces within the limit
+    [audit] = await AuditLog.filter(action="ratelimit.exceeded")
+    assert audit.details["category"] == "ocsp.nonce"
 
 
 async def test_oversized_nonce_is_malformed(

@@ -36,6 +36,7 @@ EXPECTED_LEVELS = {
     "crl.validity_hours": ("hot", ()),
     "crl.regenerate_before_hours": ("hot", ()),
     "ocsp.response_validity_hours": ("hot", ()),
+    "ocsp.nonce_requests_per_minute": ("hot", ()),
     "est.enabled": ("hot", ()),
     "est.default_profile": ("hot", ()),
     "est.retry_after_seconds": ("hot", ()),

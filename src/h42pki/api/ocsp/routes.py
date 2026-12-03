@@ -15,6 +15,7 @@ from cryptography.x509 import ocsp
 from fastapi import APIRouter, Depends, Request, Response
 
 from h42pki.api.admin.deps import app_settings
+from h42pki.api.client_ip import request_ip_key
 from h42pki.api.problems import PROBLEM_RESPONSES
 from h42pki.config import Settings
 from h42pki.core.ocsp import MAX_REQUEST_BYTES, build_error
@@ -32,7 +33,12 @@ def ocsp_service(
     request: Request, settings: Annotated[Settings, Depends(app_settings)]
 ) -> OcspService:
     cache: OcspCache = request.app.state.ocsp_cache
-    return OcspService(optional_keystore(settings), cache)
+    return OcspService(
+        optional_keystore(settings),
+        cache,
+        limiter=request.app.state.rate_limiter,
+        client=request_ip_key(request),
+    )
 
 
 Responder = Annotated[OcspService, Depends(ocsp_service)]

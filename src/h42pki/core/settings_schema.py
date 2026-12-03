@@ -280,6 +280,16 @@ class OcspSettings(_Section):
         ge=1,
         le=168,
     )
+    nonce_requests_per_minute: int = _setting(
+        60,
+        apply=ApplyLevel.HOT,
+        description=(
+            "Requests with a nonce per client address and per minute, each signed anew; beyond, "
+            "the nonce is ignored and the cached answer is served (RFC 8954), nothing is refused."
+        ),
+        ge=1,
+        le=100_000,
+    )
 
 
 class EstSettings(_Section):

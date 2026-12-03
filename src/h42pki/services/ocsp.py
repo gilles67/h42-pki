@@ -11,7 +11,7 @@ import asyncio
 import hashlib
 import logging
 from collections import OrderedDict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from uuid import UUID
 
@@ -42,6 +42,7 @@ from h42pki.models import (
 )
 from h42pki.services.authority import AuthorityService
 from h42pki.services.crl import CrlService
+from h42pki.services.rate_limit import Category, Limit, RateLimiter
 from h42pki.services.settings import SettingsService
 
 log = logging.getLogger(__name__)
@@ -128,9 +129,18 @@ def _error(status: ocsp.OCSPResponseStatus) -> OcspAnswer:
 
 
 class OcspService:
-    def __init__(self, keystore: KeyStore | None, cache: OcspCache) -> None:
+    def __init__(
+        self,
+        keystore: KeyStore | None,
+        cache: OcspCache,
+        *,
+        limiter: RateLimiter | None = None,
+        client: str = "unknown",
+    ) -> None:
         self._key_store = keystore
         self._cache = cache
+        self._limiter = limiter
+        self._client = client
 
     @property
     def _keystore(self) -> KeyStore:
@@ -158,6 +168,8 @@ class OcspService:
             return _error(ocsp.OCSPResponseStatus.UNAUTHORIZED)
         authority, issuer_cert = found
         now = now or datetime.now(UTC)
+        if request.nonce is not None and await self._nonce_refused():
+            request = replace(request, nonce=None)  # served like a request without nonce
         certificate = await Certificate.get_or_none(
             issuer_id=authority.id, serial_hex=request.serial_hex
         )
@@ -171,6 +183,22 @@ class OcspService:
         if request.nonce is None:
             self._cache.put(key, _Cached(answer, fingerprint))
         return answer
+
+    async def _nonce_refused(self) -> bool:
+        """Beyond ``ocsp.nonce_requests_per_minute`` for this client: ignore the nonce (B54).
+
+        Each nonce costs a signature by the CA key; past the limit the client gets the cached
+        answer without nonce, which RFC 8954 section 4 lets it accept or not.
+        """
+        if self._limiter is None:
+            return False
+        settings = (await SettingsService().effective()).ocsp
+        limit = Limit.per_minute(settings.nonce_requests_per_minute)
+        exceeded = self._limiter.hit(Category.OCSP_NONCE, self._client, limit)
+        if exceeded is None:
+            return False
+        await self._limiter.audit_exceeded(Category.OCSP_NONCE, self._client, limit, exceeded)
+        return True
 
     @staticmethod
     def _reusable(cached: _Cached, fingerprint: Fingerprint, now: datetime) -> bool:
