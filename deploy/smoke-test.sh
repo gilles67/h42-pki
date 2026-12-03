@@ -74,12 +74,19 @@ for _ in $(seq 1 30); do
 done
 curl -fsS --cacert "$WORK/root.pem" "https://127.0.0.1:$HTTPS_PORT/health" && echo
 
-step "admin API: 404 over HTTP, 200 over HTTPS"
-code="$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$HTTP_PORT/api/v1/authority")"
+step "admin API: 404 over HTTP, 401 without token, 200 with a read token over HTTPS"
+token="$("$CONTAINER_ENGINE" exec "$NAME" h42pki token create --name smoke --role read 2>/dev/null)"
+admin_header "$WORK/admin.header" "$token"
+code="$(curl -s -o /dev/null -w '%{http_code}' -H @"$WORK/admin.header" \
+  "http://127.0.0.1:$HTTP_PORT/api/v1/authority")"
 [ "$code" = 404 ] || die "HTTP answered $code"
 code="$(curl -s -o /dev/null -w '%{http_code}' --cacert "$WORK/root.pem" \
   "https://127.0.0.1:$HTTPS_PORT/api/v1/authority")"
+[ "$code" = 401 ] || die "HTTPS without token answered $code"
+code="$(curl -s -o /dev/null -w '%{http_code}' --cacert "$WORK/root.pem" -H @"$WORK/admin.header" \
+  "https://127.0.0.1:$HTTPS_PORT/api/v1/authority")"
 [ "$code" = 200 ] || die "HTTPS answered $code"
+"$CONTAINER_ENGINE" logs "$NAME" 2>&1 | grep -qF "$token" && die "the admin token is in the logs"
 
 step "idle mode (no listener): healthy"
 run "$NAME-idle" -e H42_PKI_HTTP_ENABLED=false -e H42_PKI_HTTPS_ENABLED=false

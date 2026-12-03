@@ -14,6 +14,8 @@
 #  10. external account binding: with acme.require_eab, lego is refused without EAB, then lego
 #      and certbot open accounts with a key of `h42pki acme eab create`;
 #  11. no private key, HMAC key, challenge token or unused nonce in the logs of the container.
+# Between 5 and 6 (ADR-0021): the IP address refused once in acme.validation_denied_networks
+# (rejectedIdentifier, no retry), and a second order refused with acme.new_orders_per_hour = 1.
 #
 # Usage: deploy/acme-test.sh [OUTPUT_DIRECTORY]   (the directory given to bootstrap.sh)
 set -euo pipefail
@@ -56,9 +58,12 @@ mkdir -p "$WORK"
 cp "$OUT/root.pem" "$WORK/root.pem"
 
 cleanup() {
-  "$CONTAINER_ENGINE" rm -f -t 0 "$DNS" "acme-ip-$PROJECT" >/dev/null 2>&1 || true
+  "$CONTAINER_ENGINE" rm -f -t 0 "$DNS" "acme-ip-$PROJECT" "acme-limited-$PROJECT" \
+    >/dev/null 2>&1 || true
   pki config unset acme.manual_approval >/dev/null 2>&1 || true
   pki config unset acme.require_eab >/dev/null 2>&1 || true
+  pki config unset acme.validation_denied_networks >/dev/null 2>&1 || true
+  pki config unset acme.new_orders_per_hour >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
 
@@ -78,6 +83,14 @@ lego_run() { # lego_run NAME ALIAS [PROFILE] ARGS...: obtain a certificate
 check() { # check FILE: issued by the issuing CA, chained to the root, its SANs and dates
   openssl verify -CAfile "$WORK/root.pem" -untrusted "$OUT/chain.pem" "$1"
   openssl x509 -in "$1" -noout -issuer -dates -ext subjectAltName
+}
+
+sql() { # sql QUERY: one value per line, from the database of the issuing CA
+  compose exec -T issuing python3 -c "
+import sqlite3, sys
+for row in sqlite3.connect('/data/h42pki.sqlite3').execute(sys.argv[1]):
+    print(*row)
+" "$1" </dev/null
 }
 
 step "ACME is disabled by default"
@@ -143,11 +156,52 @@ ip="$("$CONTAINER_ENGINE" inspect "acme-ip-$PROJECT" --format \
 "$CONTAINER_ENGINE" exec "acme-ip-$PROJECT" /lego run --server "$SERVER/directory" --accept-tos \
   --email admin@pki.test --domains "$ip" --http --path /work/ip --log.format text 2>&1 |
   grep -E "validated|responded|ERROR"
-"$CONTAINER_ENGINE" rm -f -t 0 "acme-ip-$PROJECT" >/dev/null
 check "$WORK/ip/certificates/$ip.crt"
 openssl x509 -in "$WORK/ip/certificates/$ip.crt" -noout -ext subjectAltName |
   grep -q "IP Address:$ip" || fail "no IP address in the certificate"
 printf 'OK  IP address %s issued through http-01\n' "$ip"
+
+step "outbound validation policy: the same IP address refused (acme.validation_denied_networks)"
+pki config set acme.validation_denied_networks "[\"$ip/32\"]" >/dev/null
+if "$CONTAINER_ENGINE" exec "acme-ip-$PROJECT" /lego run --server "$SERVER/directory" \
+  --accept-tos --email admin@pki.test --domains "$ip" --http --path /work/ip-denied \
+  --log.format text >"$WORK/ip-denied.log" 2>&1; then
+  fail "a challenge to a denied network was validated"
+fi
+pki config unset acme.validation_denied_networks >/dev/null
+grep -q "rejectedIdentifier" "$WORK/ip-denied.log" ||
+  fail "no rejectedIdentifier: $(tail -3 "$WORK/ip-denied.log")"
+expect "$(sql "SELECT count(*) FROM acme_challenge WHERE status = 'invalid' AND attempts = 1 \
+  AND error LIKE '%rejectedIdentifier%'")" 1 "challenge invalid at the first attempt"
+printf 'OK  challenge to %s refused by acme.validation_denied_networks, not retried\n' "$ip"
+"$CONTAINER_ENGINE" rm -f -t 0 "acme-ip-$PROJECT" >/dev/null
+
+step "rate limit: acme.new_orders_per_hour = 1 for a new account"
+pki config set acme.new_orders_per_hour 1 >/dev/null
+lego_run limited limited.pki.test --domains limited.pki.test --http 2>&1 |
+  grep -E "validated|responded|ERROR"
+check "$WORK/limited/certificates/limited.pki.test.crt"
+# lego honours Retry-After (about an hour here) and retries: stopped once refused.
+"$CONTAINER_ENGINE" run -d --name "acme-limited-$PROJECT" --network "$NETWORK" \
+  --network-alias limited2.pki.test -v "$WORK:/work:Z" -e LEGO_CA_CERTIFICATES=/work/root.pem \
+  "$LEGO_IMAGE" run --server "$SERVER/directory" --accept-tos --email admin@pki.test \
+  --domains limited2.pki.test --http --path /work/limited --log.format text >/dev/null
+refused=""
+for _ in $(seq 1 30); do
+  if "$CONTAINER_ENGINE" logs "acme-limited-$PROJECT" 2>&1 | grep -q "rateLimited"; then
+    refused=yes
+    break
+  fi
+  sleep 1
+done
+"$CONTAINER_ENGINE" logs "acme-limited-$PROJECT" >"$WORK/limited2.log" 2>&1 || true
+"$CONTAINER_ENGINE" rm -f -t 0 "acme-limited-$PROJECT" >/dev/null
+pki config unset acme.new_orders_per_hour >/dev/null
+[ -n "$refused" ] || fail "no rateLimited: $(tail -3 "$WORK/limited2.log")"
+[ ! -e "$WORK/limited/certificates/limited2.pki.test.crt" ] ||
+  fail "a second order was accepted beyond acme.new_orders_per_hour"
+grep -o "rateLimited :: [^\"]*" "$WORK/limited2.log" | head -1
+printf 'OK  second order refused with rateLimited\n'
 
 step "manual approval (acme.manual_approval): lego waits for h42pki request approve"
 pki config set acme.manual_approval true >/dev/null
@@ -188,13 +242,6 @@ lego lego www.pki.test certificates revoke --server "$SERVER/directory" --email 
   --cert.name www.pki.test --reason 4 --keep 2>&1 | grep -iE "revok|ERROR"
 expect "$(ocsp_status "$WORK/lego/certificates/www.pki.test.crt")" revoked "OCSP after revokeCert"
 
-sql() { # sql QUERY: one value per line, from the database of the issuing CA
-  compose exec -T issuing python3 -c "
-import sqlite3, sys
-for row in sqlite3.connect('/data/h42pki.sqlite3').execute(sys.argv[1]):
-    print(*row)
-" "$1" </dev/null
-}
 fingerprint() { openssl x509 -in "$1" -noout -fingerprint -sha256; }
 
 step "renewal information (ARI): lego renews the revoked certificate only"

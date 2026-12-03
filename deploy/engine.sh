@@ -43,3 +43,27 @@ need_compose() {
     COMPOSE=(docker compose)
   fi
 }
+
+# --- admin API tokens (ADR-0022) ---------------------------------------------------------------
+# A script creates its own token by the CLI, with the smallest role it needs, keeps it in a
+# private header file for `curl -H @FILE` (never on a command line), checks that it reached
+# neither the logs nor the audit, and revokes it.
+
+admin_header() { # admin_header FILE TOKEN: "Authorization: Bearer TOKEN" in a file only we read
+  (umask 077 && printf 'Authorization: Bearer %s\n' "$2" >"$1")
+}
+
+# Python run in a container: exit 1 when the secret read on standard input is in the audit.
+# shellcheck disable=SC2034 # used by the scripts that source this file
+AUDIT_HAS_SECRET='
+import sqlite3, sys
+from h42pki.config import get_settings
+secret = sys.stdin.read().strip()
+path = get_settings().database_url.removeprefix("sqlite://")
+pattern = f"%{secret}%"
+found = sqlite3.connect(path).execute(
+    "SELECT count(*) FROM audit_log WHERE details LIKE ? OR actor LIKE ? OR object_id LIKE ?",
+    (pattern, pattern, pattern),
+).fetchone()[0]
+sys.exit(1 if found or not secret else 0)
+'

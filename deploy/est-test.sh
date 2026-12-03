@@ -46,6 +46,11 @@ rm -rf "$WORK"
 mkdir -p "$WORK"
 chmod 0700 "$WORK"
 
+# Admin API token (ADR-0022): operator, the smallest role that deletes a stored key.
+TOKEN_NAME="est-test-$$"
+token="$(pki token create --name "$TOKEN_NAME" --role operator 2>/dev/null)"
+admin_header "$WORK/admin.header" "$token"
+
 # curl with the EST account, the password read from a config on standard input.
 basic_curl() { printf 'user = "alice:%s"\n' "$PASSWORD" | curl -K - "$@"; }
 
@@ -182,7 +187,10 @@ keygen_id="$(pki certificate list --profile tls_server --limit 5 |
   awk '$3 == "CN=keygen.pki.test" {print $1; exit}')"
 [ -n "$keygen_id" ] || fail "serverkeygen certificate not listed"
 expect "$(curl -sS -o /dev/null -w '%{http_code}' --cacert "$OUT/root.pem" -X DELETE \
-  "$BASE/api/v1/certificates/$keygen_id/private-key")" 204 "stored copy deleted (API)"
+  "$BASE/api/v1/certificates/$keygen_id/private-key")" 401 "no admin token, nothing deleted"
+expect "$(curl -sS -o /dev/null -w '%{http_code}' --cacert "$OUT/root.pem" -X DELETE \
+  -H @"$WORK/admin.header" "$BASE/api/v1/certificates/$keygen_id/private-key")" 204 \
+  "stored copy deleted (API, operator token)"
 if pki certificate delete-key "$keygen_id" >/dev/null 2>&1; then fail "deleted twice"; fi
 
 step "csrattrs"
@@ -233,6 +241,11 @@ if grep -qF "$PASSWORD" <<<"$logs"; then fail "the EST password is in the logs";
 if grep -q "PRIVATE KEY" <<<"$logs"; then fail "a private key is in the logs"; fi
 key_b64="$(base64 -w0 "$WORK/keygen-key.der" | cut -c1-40)"
 if grep -qF "$key_b64" <<<"$logs"; then fail "the generated key is in the logs"; fi
-printf 'OK  no password, no private key in %d lines of logs\n' "$(wc -l <<<"$logs")"
+if grep -qF "$token" <<<"$logs"; then fail "the admin token is in the logs"; fi
+printf '%s' "$token" | compose exec -T issuing python -c "$AUDIT_HAS_SECRET" ||
+  fail "the admin token is in the audit"
+printf 'OK  no password, no private key, no admin token in %d lines of logs\n' "$(wc -l <<<"$logs")"
+pki token revoke "$TOKEN_NAME" >/dev/null
+rm -f "$WORK/admin.header"
 
 printf '\nest-test: all checks passed\n'

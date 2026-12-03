@@ -110,12 +110,30 @@ openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
   -keyout "$OUT/leaf.key" -out "$OUT/leaf.csr" -subj "/CN=www.pki.test" \
   -addext "subjectAltName=DNS:www.pki.test" 2>/dev/null
 API="https://127.0.0.1:$ISSUING_HTTPS_PORT"
+# The admin API needs a token (ADR-0022): created by the CLI, operator is enough to submit.
+TOKEN_NAME="bootstrap-$$"
+HEADER="$OUT/.admin-header"
+token="$(pki issuing token create --name "$TOKEN_NAME" --role operator 2>/dev/null)"
+admin_header "$HEADER" "$token"
 csr="$(awk '{printf "%s\\n", $0}' "$OUT/leaf.csr")"
 id="$(printf '{"csr_pem": "%s", "profile": "tls_server"}' "$csr" |
-  curl -fsS --cacert "$OUT/root.pem" -H 'content-type: application/json' -d @- \
+  curl -fsS --cacert "$OUT/root.pem" -H @"$HEADER" -H 'content-type: application/json' -d @- \
     "$API/api/v1/requests" | sed -n 's/.*"certificate_id":"\([^"]*\)".*/\1/p')"
-curl -fsS --cacert "$OUT/root.pem" -o "$OUT/leaf.pem" "$API/api/v1/certificates/$id.pem"
+curl -fsS --cacert "$OUT/root.pem" -H @"$HEADER" -o "$OUT/leaf.pem" \
+  "$API/api/v1/certificates/$id.pem"
 curl -fsS --cacert "$OUT/root.pem" -o "$OUT/chain.pem" "$API/ca/chain.pem"
+code="$(curl -s -o /dev/null -w '%{http_code}' --cacert "$OUT/root.pem" \
+  "$API/api/v1/certificates/$id.pem")"
+[ "$code" = 401 ] || { echo "admin API answered $code without a token, expected 401" >&2; exit 1; }
+pki issuing token revoke "$TOKEN_NAME" >/dev/null
+rm -f "$HEADER"
+if compose logs issuing 2>&1 | grep -qF "$token"; then
+  echo "the admin token is in the logs of issuing" >&2
+  exit 1
+fi
+printf '%s' "$token" | compose exec -T issuing python -c "$AUDIT_HAS_SECRET" ||
+  { echo "the admin token is in the audit of issuing" >&2; exit 1; }
+unset token
 
 step "verify up to the root"
 (cd "$OUT" && openssl verify -CAfile root.pem -untrusted chain.pem leaf.pem)

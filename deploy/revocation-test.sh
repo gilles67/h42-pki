@@ -36,6 +36,12 @@ fail() {
 
 [ -s "$OUT/root.pem" ] || fail "$OUT/root.pem not found: run deploy/bootstrap.sh first"
 
+# Admin API token (ADR-0022): operator issues and revokes a TLS server certificate.
+TOKEN_NAME="revocation-test-$$"
+HEADER="$OUT/.admin-header"
+token="$(pki issuing token create --name "$TOKEN_NAME" --role operator 2>/dev/null)"
+admin_header "$HEADER" "$token"
+
 request() { # request NAME: JSON request of a TLS server certificate (new key and CSR)
   local name="$1" csr
   openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
@@ -48,8 +54,8 @@ request() { # request NAME: JSON request of a TLS server certificate (new key an
 submit() { # submit NAME [CURL OPTIONS]: POST the request to the issuing CA
   local name="$1"
   shift
-  request "$name" | curl -sS --cacert "$OUT/root.pem" -H 'content-type: application/json' \
-    -d @- "$@" "$API/api/v1/requests"
+  request "$name" | curl -sS --cacert "$OUT/root.pem" -H @"$HEADER" \
+    -H 'content-type: application/json' -d @- "$@" "$API/api/v1/requests"
 }
 
 issue() { # issue NAME: a TLS server certificate from the issuing CA; prints its id
@@ -94,7 +100,8 @@ revoked_id="$(issue revoked)"
 for name in valid revoked; do
   id="$valid_id"
   [ "$name" = revoked ] && id="$revoked_id"
-  curl -fsS --cacert "$OUT/root.pem" -o "$OUT/$name.pem" "$API/api/v1/certificates/$id.pem"
+  curl -fsS --cacert "$OUT/root.pem" -H @"$HEADER" -o "$OUT/$name.pem" \
+    "$API/api/v1/certificates/$id.pem"
 done
 openssl x509 -in "$OUT/valid.pem" -noout -ext crlDistributionPoints,authorityInfoAccess
 
@@ -103,7 +110,7 @@ expect "$(ocsp_status revoked)" good "OCSP with nonce"
 expect "$(ocsp_status revoked -no_nonce)" good "OCSP without nonce"
 
 step "revoke one of them (key_compromise)"
-curl -fsS --cacert "$OUT/root.pem" -H 'content-type: application/json' \
+curl -fsS --cacert "$OUT/root.pem" -H @"$HEADER" -H 'content-type: application/json' \
   -d '{"reason": "key_compromise"}' "$API/api/v1/certificates/$revoked_id/revoke" >/dev/null
 
 step "CRL of the issuing CA"
@@ -140,5 +147,13 @@ crls
 if verify valid -crl_check_all >/dev/null; then fail "a revoked issuing CA is still trusted"; fi
 printf 'OK  the valid certificate is now refused with every CRL (issuing CA revoked)\n'
 expect "$(ocsp_status valid -no_nonce)" good "OCSP still answered by the revoked issuing CA"
+
+step "no admin token in the logs or the audit"
+if compose logs issuing 2>&1 | grep -qF "$token"; then fail "the admin token is in the logs"; fi
+printf '%s' "$token" | compose exec -T issuing python -c "$AUDIT_HAS_SECRET" ||
+  fail "the admin token is in the audit"
+pki issuing token revoke "$TOKEN_NAME" >/dev/null
+rm -f "$HEADER"
+printf 'OK  token %s revoked, found in neither the logs nor the audit\n' "$TOKEN_NAME"
 
 printf '\nrevocation-test: all checks passed\n'
