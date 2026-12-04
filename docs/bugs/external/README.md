@@ -5,8 +5,8 @@ reported upstream as it is, and records how h42-pki works around the bug.
 
 | Note | Dependency | Versions checked | Internal ref. | Upstream status |
 |---|---|---|---|---|
-| [tortoise-orm-fk-cycle-column-dropped.md](tortoise-orm-fk-cycle-column-dropped.md) | tortoise-orm (migrations) | 1.1.7, 1.1.9 | B27 | not reported yet |
-| [tortoise-orm-sqlite-statement-split.md](tortoise-orm-sqlite-statement-split.md) | tortoise-orm (migrations, SQLite) | 1.1.7, 1.1.9 | B65 | not reported yet |
+| [tortoise-orm-fk-cycle-column-dropped.md](tortoise-orm-fk-cycle-column-dropped.md) | tortoise-orm (migrations) | 1.1.7, 1.1.9 (pinned, 2026-12-04): present | B27 | not reported yet |
+| [tortoise-orm-sqlite-statement-split.md](tortoise-orm-sqlite-statement-split.md) | tortoise-orm (migrations, SQLite) | 1.1.7, 1.1.9 (pinned, 2026-12-04): present | B65 | not reported yet |
 
 ## Regression check between releases
 

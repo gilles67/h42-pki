@@ -2,7 +2,9 @@
 
 - **Dependency**: tortoise-orm, built-in migrations, SQLite schema editor
   (`tortoise/migrations/schema_editor/sqlite.py`, `_run_sql`)
-- **Versions checked**: 1.1.7 (pinned in h42-pki at the time), 1.1.9 (latest on 2026-12-04): **present in both**
+- **Versions checked**: 1.1.7 (pinned in h42-pki at the time), 1.1.9 (latest on 2026-12-04): **present in both**;
+  checked again on 2026-12-04 with 1.1.9 pinned in `uv.lock` (lot 7c, after the dependency upgrade): **still
+  present** (`near "older": syntax error`)
 - **Internal reference**: B65 in `docs/etat-des-lieux.md`
 - **Upstream status**: not reported yet
 - **Severity for h42-pki**: medium: the migration fails loudly (no silent damage), but a harmless docstring is

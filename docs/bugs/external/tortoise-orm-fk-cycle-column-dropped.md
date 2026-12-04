@@ -1,7 +1,9 @@
 # tortoise-orm: migrations silently drop one foreign key of a cycle between two models
 
 - **Dependency**: tortoise-orm, built-in migrations (`python -m tortoise makemigrations` / `migrate`)
-- **Versions checked**: 1.1.7 (pinned in h42-pki at the time), 1.1.9 (latest on 2026-12-04): **present in both**
+- **Versions checked**: 1.1.7 (pinned in h42-pki at the time), 1.1.9 (latest on 2026-12-04): **present in both**;
+  checked again on 2026-12-04 with 1.1.9 pinned in `uv.lock` (lot 7c, after the dependency upgrade): **still
+  present** (`authority` created with the single column `id`)
 - **Backend**: SQLite (others not checked)
 - **Internal reference**: B27 in `docs/etat-des-lieux.md`
 - **Upstream status**: not reported yet
