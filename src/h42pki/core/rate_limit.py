@@ -43,6 +43,20 @@ class TokenBucket:
             return None
         return (1.0 - self.tokens) * period / capacity
 
+    def resize(self, old: tuple[int, float], new: tuple[int, float], now: float) -> None:
+        """Carry the bucket over to a changed limit ``(capacity, period)`` (B64).
+
+        What was used under the old limit (refilled at its rate up to ``now``) stays used under
+        the new one: raising a limit gives the new room at once, lowering it keeps the events
+        already counted. Without this, an exhausted key kept its empty bucket after a limit was
+        raised and stayed refused for one token at the new rate.
+        """
+        if old == new:
+            return
+        self._refill(old[0], old[1], now)
+        used = max(0.0, old[0] - self.tokens)
+        self.tokens = max(0.0, new[0] - used)
+
     def is_full(self, capacity: int, period: float, now: float) -> bool:
         """True when the bucket would be full at ``now``: the entry carries no information."""
         elapsed = max(0.0, now - self.updated)

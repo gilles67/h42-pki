@@ -128,3 +128,20 @@ def test_snapshot_shows_remaining_and_retry_after() -> None:
     limiter.hit(Category.ACME_NEW_ORDER, "acct", LIMIT)
     [item] = limiter.snapshot()
     assert item["remaining"] == 0 and item["retry_after"] == 30
+
+
+async def test_regression_B64_limit_restored_after_being_lowered(client: AsyncClient) -> None:
+    """acme.new_orders_per_hour set to 1, then unset: the key is not refused for 36 s."""
+    clock = Clock()
+    limiter = RateLimiter(clock=clock)
+    low, normal = Limit(1, 3600.0), Limit(100, 3600.0)
+    await limiter.check(Category.ACME_NEW_ORDER, "account", low, what="orders")
+    with pytest.raises(RateLimited):
+        await limiter.check(Category.ACME_NEW_ORDER, "account", low, what="orders")
+
+    clock.now += 1.0
+    for _ in range(99):
+        await limiter.check(Category.ACME_NEW_ORDER, "account", normal, what="orders")
+
+    with pytest.raises(RateLimited):  # 100 events in the hour: the limit itself
+        await limiter.check(Category.ACME_NEW_ORDER, "account", normal, what="orders")

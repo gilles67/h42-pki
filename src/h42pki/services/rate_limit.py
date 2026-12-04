@@ -103,7 +103,11 @@ class RateLimiter:
             self._entries[index] = entry
         else:
             self._entries.move_to_end(index)
-            entry.limit = limit
+            if entry.limit != limit:  # a hot setting changed (B64)
+                entry.bucket.resize(
+                    (entry.limit.capacity, entry.limit.period), (limit.capacity, limit.period), now
+                )
+                entry.limit = limit
         return entry
 
     def hit(self, category: str, key: str, limit: Limit) -> Exceeded | None:

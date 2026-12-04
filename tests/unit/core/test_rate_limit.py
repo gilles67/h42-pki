@@ -41,6 +41,36 @@ def test_bucket_follows_a_new_limit() -> None:
     assert bucket.take(2, 60.0, 1.0) is not None
 
 
+def test_regression_B64_raised_limit_gives_the_new_room_at_once() -> None:
+    bucket = TokenBucket.full(1, 0.0)
+    assert bucket.take(1, 3600.0, 0.0) is None  # exhausted under 1 per hour
+
+    bucket.resize((1, 3600.0), (100, 3600.0), 1.0)  # back to 100 per hour
+
+    assert all(bucket.take(100, 3600.0, 1.0) is None for _ in range(99))
+    assert bucket.take(100, 3600.0, 1.0) is not None  # the event already counted stays counted
+
+
+def test_lowered_limit_keeps_what_was_used() -> None:
+    bucket = TokenBucket.full(10, 0.0)
+    for _ in range(5):
+        bucket.take(10, 60.0, 0.0)
+
+    bucket.resize((10, 60.0), (3, 60.0), 0.0)  # 5 used is beyond 3: refused until refilled
+
+    assert bucket.take(3, 60.0, 0.0) is not None
+    assert bucket.take(3, 60.0, 20.0) is None  # one token back after 60 / 3 seconds
+
+
+def test_resize_to_the_same_limit_changes_nothing() -> None:
+    bucket = TokenBucket.full(2, 0.0)
+    bucket.take(2, 60.0, 0.0)
+
+    bucket.resize((2, 60.0), (2, 60.0), 0.0)
+
+    assert bucket.tokens == 1.0
+
+
 @pytest.mark.parametrize(("capacity", "period"), [(0, 60.0), (1, 0.0)])
 def test_bucket_refuses_a_meaningless_limit(capacity: int, period: float) -> None:
     with pytest.raises(ValueError):
