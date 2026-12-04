@@ -1,6 +1,8 @@
 # Example hierarchy: root -> intermediate -> issuing, one container per CA (see README.md).
 #
 # The admin API needs a token (ADR-0022, `h42pki token create`); ports are only published on 127.0.0.1.
+# The ports below are defaults for a manual `podman-compose up`; deploy/bootstrap.sh picks free ports
+# and writes them to its output directory (deploy/out/env), read by the other scenarios (B63).
 # The passphrases below are EXAMPLES, committed in the repository: never use them for a real CA.
 
 x-ca: &ca
@@ -8,6 +10,10 @@ x-ca: &ca
   image: ${H42_PKI_IMAGE:-h42-pki:dev}
   restart: unless-stopped
   networks: [pki]
+  # Read-only root file system: only /data (the volume) and a tmpfs /tmp (heartbeat, transient
+  # TLS key files) are written (ADR-0024).
+  read_only: true
+  tmpfs: [/tmp]
 
 services:
   root:

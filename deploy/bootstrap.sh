@@ -5,6 +5,11 @@
 #
 # Usage: deploy/bootstrap.sh [--fresh] [OUTPUT_DIRECTORY]
 #   --fresh   remove the containers and VOLUMES of this compose project first (all its CAs!)
+# Ports: free ports are chosen at the first run (B63) unless ROOT_HTTP_PORT … ISSUING_HTTPS_PORT are
+# given, and written with the compose project name to OUTPUT_DIRECTORY/env, which the other
+# scenarios (est, scep, acme, revocation) read; a later run without --fresh keeps them.
+# INTERMEDIATE_VALIDITY_DAYS / ISSUING_VALIDITY_DAYS (script variables, empty by default: the
+# profile decides) shorten the child CAs, as deploy/hierarchy-test.sh does.
 # Needs podman with podman-compose >= 1.3 (or CONTAINER_ENGINE=docker: docker with compose v2), curl
 # and openssl. Invitation tokens only travel through pipes: they are neither printed, nor written to a
 # file, nor visible in a process list.
@@ -22,11 +27,22 @@ need_compose
 need curl "install curl"
 need openssl "install openssl"
 OUT="${1:-$HERE/out}"
-ISSUING_HTTPS_PORT="${ISSUING_HTTPS_PORT:-18443}"
 START_TIMEOUT="${START_TIMEOUT:-120}" # seconds, per container
 mkdir -p "$OUT"
 OUT="$(cd "$OUT" && pwd)"
 cd "$HERE"
+if ! "$FRESH"; then
+  load_hierarchy "$OUT" # the ports of the running hierarchy
+fi
+for port in "${HIERARCHY_PORTS[@]}"; do
+  export "$port=${!port:-$(free_port)}"
+done
+export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-$(basename "$HERE")}"
+{
+  echo "# written by deploy/bootstrap.sh: ports and project of this hierarchy"
+  echo "export COMPOSE_PROJECT_NAME=$COMPOSE_PROJECT_NAME"
+  for port in "${HIERARCHY_PORTS[@]}"; do echo "export $port=${!port}"; done
+} >"$OUT/env"
 
 compose() { "${COMPOSE[@]}" -f compose.yaml "$@"; }
 pki_stdin() { # pki_stdin SERVICE ARGS...: the CLI of one CA, reading standard input
@@ -66,12 +82,13 @@ wait_https() { # the launcher opens HTTPS by itself once the CA is active
   return 1
 }
 
-enrol() { # enrol PARENT CHILD COMMON_NAME PATH_LENGTH
-  local parent="$1" child="$2" common_name="$3" path_length="$4" fingerprint
+enrol() { # enrol PARENT CHILD COMMON_NAME PATH_LENGTH [VALIDITY_DAYS]
+  local parent="$1" child="$2" common_name="$3" path_length="$4" validity=() fingerprint
+  if [ -n "${5:-}" ]; then validity=(--validity-days "$5"); fi
   fingerprint="$(pki "$parent" authority export |
     openssl x509 -noout -fingerprint -sha256 | cut -d= -f2)"
   pki "$parent" federation invite --label "$child" --path-length "$path_length" \
-    --auto-approve --expires-in-hours 1 |
+    "${validity[@]}" --auto-approve --expires-in-hours 1 |
     pki_stdin "$child" authority init --name "$child" --common-name "$common_name" \
       --parent-url "https://$parent:8443" --parent-fingerprint "$fingerprint" --token - \
       --public-base-url "http://$child.pki.test:8080" --crl --ocsp
@@ -98,11 +115,11 @@ wait_https root
 pki root authority export >"$OUT/root.pem"
 
 step "intermediate, invited by the root"
-enrol root intermediate "Home42 Example Intermediate CA" 1
+enrol root intermediate "Home42 Example Intermediate CA" 1 "${INTERMEDIATE_VALIDITY_DAYS:-}"
 wait_https intermediate
 
 step "issuing, invited by the intermediate"
-enrol intermediate issuing "Home42 Example Issuing CA" 0
+enrol intermediate issuing "Home42 Example Issuing CA" 0 "${ISSUING_VALIDITY_DAYS:-}"
 wait_https issuing
 
 step "TLS server certificate issued by the issuing CA"
@@ -127,7 +144,7 @@ code="$(curl -s -o /dev/null -w '%{http_code}' --cacert "$OUT/root.pem" \
 [ "$code" = 401 ] || { echo "admin API answered $code without a token, expected 401" >&2; exit 1; }
 pki issuing token revoke "$TOKEN_NAME" >/dev/null
 rm -f "$HEADER"
-if compose logs issuing 2>&1 | grep -qF "$token"; then
+if grep -qF "$token" <<<"$(compose logs issuing 2>&1)"; then
   echo "the admin token is in the logs of issuing" >&2
   exit 1
 fi

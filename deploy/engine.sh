@@ -67,3 +67,21 @@ found = sqlite3.connect(path).execute(
 ).fetchone()[0]
 sys.exit(1 if found or not secret else 0)
 '
+
+# --- ports (B63) ---------------------------------------------------------------------------------
+# Every scenario publishes free ports chosen at launch, so that all of them can run one after the
+# other (and in CI) next to anything else listening on the machine.
+
+free_port() { # a TCP port free on 127.0.0.1 right now
+  python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])'
+}
+
+HIERARCHY_PORTS=(ROOT_HTTP_PORT ROOT_HTTPS_PORT INTERMEDIATE_HTTP_PORT INTERMEDIATE_HTTPS_PORT
+  ISSUING_HTTP_PORT ISSUING_HTTPS_PORT)
+
+load_hierarchy() { # load_hierarchy OUT: ports and compose project written there by bootstrap.sh
+  if [ -f "$1/env" ]; then
+    # shellcheck disable=SC1091 # written by bootstrap.sh
+    . "$1/env"
+  fi
+}

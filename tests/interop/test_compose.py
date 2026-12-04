@@ -1,5 +1,6 @@
 """Three-level hierarchy with compose, then EST, SCEP, ACME and revocation; the data scenario
-(backup, restore, passphrase change, ADR-0023) on its own container (Podman or Docker).
+(backup, restore, passphrase change, ADR-0023) on its own container; the end-to-end hierarchy
+scenario (lot 7c) on its own compose project (Podman or Docker). Free ports everywhere (B63).
 
 Needs bash, curl, openssl and a container engine. ``CONTAINER_ENGINE`` forces the engine, as for the
 scripts of ``deploy/``; without it, the first one that is installed is used, Podman first.
@@ -106,3 +107,23 @@ def test_data_scenario() -> None:
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert "data-test: all checks passed" in result.stdout
+
+
+@pytest.mark.interop
+@pytest.mark.slow
+@pytest.mark.skipif(ENGINE is None, reason="no container engine")
+def test_hierarchy_scenario() -> None:
+    """Standalone: its own compose project and free ports, removed at the end."""
+    bash = shutil.which("bash")
+    assert bash is not None and ENGINE is not None
+    result = subprocess.run(  # noqa: S603
+        [bash, str(ROOT / "deploy" / "hierarchy-test.sh")],
+        env={**os.environ, "CONTAINER_ENGINE": ENGINE},
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=1200,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "hierarchy-test: all checks passed" in result.stdout

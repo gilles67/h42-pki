@@ -16,8 +16,8 @@ need openssl "install openssl"
 
 IMAGE="${1:-h42-pki:smoke}"
 NAME="h42pki-smoke-$$"
-HTTP_PORT="${HTTP_PORT:-18080}"
-HTTPS_PORT="${HTTPS_PORT:-18443}"
+HTTP_PORT="${HTTP_PORT:-$(free_port)}"   # free ports (B63)
+HTTPS_PORT="${HTTPS_PORT:-$(free_port)}"
 WORK="$(mktemp -d)"
 PASSPHRASE="$(openssl rand -hex 24)" # throwaway, for this run only
 
@@ -50,7 +50,9 @@ wait_healthy() {
 run() {
   local name="$1"
   shift
+  # Read-only root file system, a tmpfs /tmp (ADR-0024): a write anywhere else fails the scenario.
   H42_PKI_CA_PASSPHRASE="$PASSPHRASE" "$CONTAINER_ENGINE" run -d --name "$name" -v "$name:/data" \
+    --read-only --tmpfs /tmp \
     -e H42_PKI_CA_PASSPHRASE \
     -e H42_PKI_SERVER_HOSTNAME=pki.home42.test \
     -e H42_PKI_SERVER_ALT_NAMES=localhost,127.0.0.1 "$@" "$IMAGE" >/dev/null

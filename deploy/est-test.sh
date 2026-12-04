@@ -23,6 +23,7 @@ need curl "install curl"
 need openssl "install openssl"
 need python3 "install python3"
 OUT="$(cd "${1:-$HERE/out}" && pwd)"
+load_hierarchy "$OUT" # ports and compose project of bootstrap.sh (B63)
 ISSUING_HTTPS_PORT="${ISSUING_HTTPS_PORT:-18443}"
 BASE="https://127.0.0.1:$ISSUING_HTTPS_PORT"
 EST="$BASE/.well-known/est"

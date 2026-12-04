@@ -28,7 +28,6 @@ IMAGE="${1:-h42-pki:data}"
 NAME="h42pki-data-$$"
 VOLUME="$NAME"
 WORK="$(mktemp -d)"
-free_port() { python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])'; }
 HTTP_PORT="$(free_port)"
 HTTPS_PORT="$(free_port)"
 # Throwaway passphrases, for this run only, in files mounted as the container secret.
@@ -72,7 +71,8 @@ wait_healthy() {
 
 # Options shared by every container of the scenario: volume, names, passphrase file $1.
 options() {
-  printf '%s\n' -v "$VOLUME:/data" -v "$1:$SECRET:ro" \
+  # Read-only root file system, a tmpfs /tmp (ADR-0024): a write anywhere else fails the scenario.
+  printf '%s\n' --read-only --tmpfs /tmp -v "$VOLUME:/data" -v "$1:$SECRET:ro" \
     -e H42_PKI_SERVER_HOSTNAME=pki.home42.test -e H42_PKI_SERVER_ALT_NAMES=localhost,127.0.0.1
 }
 serve() { # serve NAME PASSPHRASE-FILE: the server, detached, on the free ports

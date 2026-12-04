@@ -130,13 +130,21 @@ ends with a revoked issuing CA: run `deploy/bootstrap.sh --fresh` before using i
 Results are in `deploy/out/` (ignored by git). `podman-compose -f deploy/compose.yaml down
 --volumes` removes everything, CA keys included.
 
-| Service | HTTP | HTTPS |
-|---|---|---|
-| `root` | 127.0.0.1:18081 | 127.0.0.1:18441 |
-| `intermediate` | 127.0.0.1:18082 | 127.0.0.1:18442 |
-| `issuing` | 127.0.0.1:18083 | 127.0.0.1:18443 |
+**Ports** (B63): `bootstrap.sh` picks free ports on `127.0.0.1` at its first run and writes them, with the compose
+project name, to `deploy/out/env`; the other scenarios read that file, and a later `bootstrap.sh` without
+`--fresh` keeps them. To choose them, set `ROOT_HTTP_PORT`, `ROOT_HTTPS_PORT`, `INTERMEDIATE_HTTP_PORT`,
+`INTERMEDIATE_HTTPS_PORT`, `ISSUING_HTTP_PORT` and `ISSUING_HTTPS_PORT` before `bootstrap.sh --fresh`.
 
-Ports can be changed with `ROOT_HTTP_PORT`, `ROOT_HTTPS_PORT`, and so on.
+```bash
+. deploy/out/env && echo "issuing: https://127.0.0.1:$ISSUING_HTTPS_PORT"
+```
+
+A manual `podman-compose -f deploy/compose.yaml up` uses the defaults of `compose.yaml`: 18081-18083 (HTTP) and
+18441-18443 (HTTPS).
+
+**Read-only containers** (ADR-0024): every container runs with a read-only root file system and a tmpfs `/tmp`
+(`read_only: true`, `tmpfs: [/tmp]` in `compose.yaml`; `--read-only --tmpfs /tmp` with `podman run`). Only `/data` is
+written.
 
 ## Enrol a child by hand
 
@@ -169,7 +177,7 @@ the parent.
   report `healthy`.
 - Rootless containers: run `loginctl enable-linger $USER` once, so that containers and their health checks survive
   the end of your session.
-- Rootless Podman cannot publish host ports below 1024 by default; the examples use 18081-18083 / 18441-18443.
+- Rootless Podman cannot publish host ports below 1024 by default; the scenarios use free ports above 1024.
 - podman-compose has no `up --wait`: `bootstrap.sh` waits for each container with `h42pki healthcheck` (120 s at
   most, `START_TIMEOUT` to change it), and shows its logs on failure.
 - podman-compose always keeps standard input open in `exec`: in a script, add `</dev/null` to the commands that must
@@ -180,6 +188,13 @@ the parent.
   validated on 2026-11-26 with the same versions (network aliases included).
 
 ## Other files
+
+- `all-tests.sh` (`make scenarios`): every scenario one after the other in one session, each on its own ports and
+  names, as the release workflow runs them (ADR-0024). It does not touch a hierarchy started by `bootstrap.sh`.
+- `hierarchy-test.sh`: standalone end-to-end test of three levels on a compose project of its own, removed at the
+  end. The intermediate lives 3 days, so the issuing CA and the leaves are cut to its end. It covers federation, a
+  leaf by the API and one by ACME (lego), `openssl verify -crl_check_all`, OCSP at each level, then the revocation
+  of the issuing CA by the intermediate.
 
 - `smoke-test.sh`: builds the image and checks one container alone (health, HTTPS, idle mode). Podman by default,
   `CONTAINER_ENGINE=docker` for Docker.

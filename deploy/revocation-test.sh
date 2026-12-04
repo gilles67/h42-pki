@@ -18,6 +18,7 @@ need_compose
 need curl "install curl"
 need openssl "install openssl"
 OUT="$(cd "${1:-$HERE/out}" && pwd)"
+load_hierarchy "$OUT" # ports and compose project of bootstrap.sh (B63)
 ROOT_HTTP_PORT="${ROOT_HTTP_PORT:-18081}"
 INTERMEDIATE_HTTP_PORT="${INTERMEDIATE_HTTP_PORT:-18082}"
 ISSUING_HTTP_PORT="${ISSUING_HTTP_PORT:-18083}"
