@@ -1,6 +1,7 @@
 """Backups of the database (ADR-0023): consistent copy while writing, CLI backup / list / verify."""
 
 import asyncio
+import json
 import sqlite3
 import stat
 from collections.abc import AsyncIterator
@@ -20,12 +21,13 @@ from h42pki.models import AuditLog
 from h42pki.server.lock import ServerLock, lock_path
 from h42pki.services.backup import create_backup, integrity, periodic_backup
 from h42pki.services.restore import _replace
-from h42pki.services.schema import apply_migrations
+from h42pki.services.schema import apply_migrations, code_migrations
 from h42pki.services.settings import SettingsService
 from tests.cli_helpers import plain
 from tests.conftest import TEST_PASSPHRASE
 
 runner = CliRunner()
+LATEST = code_migrations()[-1]
 
 
 async def test_backup_while_writing_is_consistent(tmp_path: Path) -> None:
@@ -101,13 +103,13 @@ def test_backup_list_and_verify(with_ca: Path) -> None:
     verified = invoke("backup", "verify", str(path))
 
     assert made.exit_code == 0 and f"backup: {path}" in plain(made)
-    assert "schema 0001_initial, integrity ok" in plain(made)
+    assert f"schema {LATEST}, integrity ok" in plain(made)
     assert "the passphrase is NOT in the backup" in plain(made)
-    assert path.name.startswith("h42pki-") and path.name.endswith("-0001_initial.sqlite3")
+    assert path.name.startswith("h42pki-") and path.name.endswith(f"-{LATEST}.sqlite3")
     assert path.name in plain(listing) and "h42pki" in plain(listing)
     assert verified.exit_code == 0, plain(verified)
     assert "CA keys opened with the current passphrase: 1/1" in plain(verified)
-    assert "schema: 0001_initial (current)" in plain(verified)
+    assert f"schema: {LATEST} (current)" in plain(verified)
     with sqlite3.connect(with_ca) as live:
         (details,) = live.execute(
             "SELECT details FROM audit_log WHERE action = 'db.backup'"
@@ -192,7 +194,7 @@ async def test_automatic_backup_only_when_due(live: Path) -> None:
 
     assert first is not None and first.kind is BackupKind.AUTO and again is None
     assert due is not None and len(_names(live)) == 2
-    assert first.path.name.startswith("auto-") and first.version == "0001_initial"
+    assert first.path.name.startswith("auto-") and first.version == LATEST
     assert await AuditLog.filter(action="db.backup", actor="system").count() == 2
 
 
@@ -253,10 +255,10 @@ def test_restore_puts_the_backup_back(with_ca: Path) -> None:
     assert f"the replaced database is kept in {previous[0]}" in plain(restored)
     assert "certificates issued after the backup are unknown" in plain(restored)
     with sqlite3.connect(with_ca) as db:
-        (actor, object_id) = db.execute(
-            "SELECT actor, object_id FROM audit_log WHERE action = 'db.restore'"
+        (actor, details) = db.execute(
+            "SELECT actor, details FROM audit_log WHERE action = 'db.restore'"
         ).fetchone()
-    assert (actor, object_id) == ("cli", backup.name)
+    assert actor == "cli" and json.loads(details)["file"] == backup.name
     assert invoke("db", "status").exit_code == 0
 
 
@@ -323,3 +325,14 @@ def test_replacement_drops_the_side_files_of_the_old_database(tmp_path: Path) ->
     assert database.read_bytes() == b"new"
     assert stat.S_IMODE(database.stat().st_mode) == 0o600
     assert sorted(p.name for p in tmp_path.iterdir()) == ["backup.sqlite3", "h42pki.sqlite3"]
+
+
+async def test_regression_B69_long_backup_names_are_audited(live: Path) -> None:
+    """The file name goes to the details: it is longer than an audit object id (64)."""
+    version = "0002_a_rather_long_migration_name_for_a_test"
+
+    made = await create_backup(live, BackupKind.PRE_PASSPHRASE, version=version, actor="cli")
+
+    entry = await AuditLog.get(action="db.backup")
+    assert len(made.path.name) > 64 and entry.details["file"] == made.path.name
+    assert entry.object_id == "pre-passphrase"

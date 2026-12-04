@@ -33,8 +33,9 @@ async def _audit(settings: Settings, backup: Path, restored: Restored) -> None:
             actor=CLI_ACTOR,
             action="db.restore",
             object_type="database",
-            object_id=backup.name,
+            object_id="restore",
             details={
+                "file": backup.name,
                 "schema_version": restored.verification.version,
                 "previous": restored.previous.name if restored.previous else None,
             },

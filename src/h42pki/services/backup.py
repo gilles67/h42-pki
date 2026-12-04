@@ -134,8 +134,13 @@ async def create_backup(
             actor=actor,
             action="db.backup",
             object_type="database",
-            object_id=path.name,
-            details={"kind": kind.value, "size": backup.size, "schema_version": version},
+            object_id=kind.value,  # the file name can be longer than an object id (64)
+            details={
+                "file": path.name,
+                "kind": kind.value,
+                "size": backup.size,
+                "schema_version": version,
+            },
         )
     return backup
 
@@ -262,7 +267,7 @@ async def periodic_backup(database_url: str, *, now: datetime | None = None) -> 
             actor=SYSTEM_ACTOR,
             action="db.backup.delete",
             object_type="database",
-            object_id="batch" if len(deleted) > 1 else deleted[0],
+            object_id="backups",
             details={"deleted": deleted},
         )
     return made
