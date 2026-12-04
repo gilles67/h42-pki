@@ -10,12 +10,13 @@ from uuid import UUID
 
 from cryptography import x509
 from cryptography.hazmat.primitives import serialization
+from tortoise.expressions import Q
 from tortoise.transactions import in_transaction
 
 from h42pki.core.csr import ParsedCsr, build_csr, parse_csr, rebuild_csr
 from h42pki.core.federation import SubCaConstraints, constrain_sub_ca
 from h42pki.core.issuance import build_issued, plan_issuance
-from h42pki.core.keys import KeyAlgorithm
+from h42pki.core.keys import KeyAlgorithm, spki_der
 from h42pki.core.names import rfc4514
 from h42pki.core.profiles import SERVICE_TLS_PROFILE, SUB_CA_PROFILE, ProfileSpec
 from h42pki.core.publication import (
@@ -295,6 +296,8 @@ class IssuanceService:
                 await self._check_child_name(child.name)
             authority = await self._authorities.get_issuing()
             parsed = parse_csr(csr)
+            if profile.name == SUB_CA_PROFILE:
+                await self._check_ca_key(parsed)
             if server_keygen:  # the key will be generated with this algorithm
                 parsed = replace(parsed, key_algorithm=server_key_algorithm(parsed, spec))
             now = datetime.now(UTC)
@@ -357,6 +360,28 @@ class IssuanceService:
             )
             if any(other.metadata["federation"]["name"] == name for other in pending):
                 raise Conflict(f"an enrolment for a CA named {name!r} is already pending")
+
+    @staticmethod
+    async def _check_ca_key(parsed: ParsedCsr) -> None:
+        """One key = one CA (B49, after B31): 409 when the key of a sub_ca CSR already belongs to
+        a CA of this container (local, parent or child) or to another CA certificate it issued."""
+        spki = spki_der(parsed.public_key)
+        key = await PrivateKey.filter(purpose=KeyPurpose.CA, public_key_der=spki).first()
+        if key is not None:
+            owner = await Authority.filter(private_key_id=key.id).first()
+            name = owner.name if owner is not None else "of this container"
+            raise Conflict(f"this public key is already the key of the CA {name}: one key per CA")
+        certified = (
+            await Certificate.filter(public_key_der=spki)
+            .filter(Q(authority_id__isnull=False) | Q(profile__name=SUB_CA_PROFILE))
+            .first()
+        )
+        if certified is not None:
+            owner = await Authority.filter(id=certified.authority_id).first()
+            name = owner.name if owner is not None else certified.subject_dn
+            raise Conflict(
+                f"this public key is already certified for the CA {name}: one key per CA"
+            )
 
     async def issue_service_certificate(
         self, names: Sequence[str], *, validity_days: int
@@ -440,10 +465,11 @@ class IssuanceService:
         child = child_of(request)
         if child is not None:  # refused before any change: the request can still be rejected
             await self._check_child_name(child.name, approving=True)
+        parsed = parse_csr(await self.csr_of(request))
+        if profile.name == SUB_CA_PROFILE:  # another CA may have got this key meanwhile
+            await self._check_ca_key(parsed)
         await self._audit(actor, "request.approve", request, {})
-        return await self._issue(
-            request, parsed=parse_csr(await self.csr_of(request)), actor=actor, decided_by=actor
-        )
+        return await self._issue(request, parsed=parsed, actor=actor, decided_by=actor)
 
     async def reject(self, request_id: UUID, *, reason: str, actor: str) -> CertificateRequest:
         request = await self._pending(request_id)

@@ -627,3 +627,45 @@ async def test_lookup_of_the_service_without_keystore(
     await make_root()
     assert await IssuanceService().list() == []
     assert await AuthorityService().find_local() is not None
+
+
+async def test_regression_B49_one_key_per_ca(
+    client: AsyncClient,
+    make_root: RootFactory,
+    invite: Invite,
+    ca_csr: str,
+    keystore: KeyStore,
+) -> None:
+    """A key certified for a CA (child or local) is refused for any other CA, before and at the
+    approval of a pending enrolment."""
+    root = await make_root(path_length=2)
+    first = await enroll(client, (await invite(auto_approve=True))["token"], ca_csr, "first")
+    pending = await enroll(client, (await invite())["token"], ca_csr, "later")
+    assert first.status_code == 201 and pending.status_code == 409
+
+    second_token = (await invite())["token"]
+    other_key = make_csr(
+        await keystore.load((await root.private_key).encrypted_key),  # type: ignore[union-attr]
+        name(CN="Copy of the root"),
+    )
+    own_key = await enroll(client, second_token, csr_pem(other_key), "copy")
+
+    assert "already certified for the CA first: one key per CA" in pending.json()["detail"]
+    assert own_key.status_code == 409
+    assert "already the key of the CA test-root" in own_key.json()["detail"]
+    refused = await AuditLog.filter(action="request.refuse").count()
+    assert refused == 2
+    assert not await Authority.filter(name__in=["later", "copy"]).exists()
+
+
+async def test_regression_B49_checked_again_at_the_approval(
+    client: AsyncClient, make_root: RootFactory, invite: Invite, ca_csr: str
+) -> None:
+    await make_root(path_length=2)
+    waiting = await enroll(client, (await invite())["token"], ca_csr, "waiting")
+    issued = await enroll(client, (await invite(auto_approve=True))["token"], ca_csr, "issued")
+    assert waiting.status_code == 202 and issued.status_code == 201
+
+    approve = await client.post(f"/api/v1/requests/{waiting.json()['enrollment_id']}/approve")
+
+    assert approve.status_code == 409 and "one key per CA" in approve.json()["detail"]
