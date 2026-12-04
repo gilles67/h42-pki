@@ -4,7 +4,7 @@ Toutes les évolutions notables de h42-pki. Format : [Keep a Changelog](https://
 versions : [Semantic Versioning](https://semver.org/lang/fr/) (ADR-0024). Ce que promet la 1.x :
 `docs/api-stability.md`.
 
-## [1.0.0] - non publiée
+## [1.0.0] - 2026-12-04
 
 Première version publiée : une autorité de certification par conteneur, des conteneurs identiques reliés en
 hiérarchie. Cette section résume le projet par grandes fonctions.
