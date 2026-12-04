@@ -1,0 +1,184 @@
+name: Release
+
+# ADR-0024, docs/release.md. The maintainer sets the version and the CHANGELOG, then pushes the
+# tag vX.Y.Z by hand: this workflow checks, runs every scenario, builds amd64 and arm64, scans,
+# publishes to ghcr.io (X.Y.Z, X.Y, X, latest) and creates the GitHub release.
+# A push to a ci/release-dry-run* branch runs the same jobs WITHOUT publish and release.
+on:
+  push:
+    tags: ["v*"]
+    branches: ["ci/release-dry-run*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  IMAGE: ghcr.io/${{ github.repository_owner }}/h42-pki
+
+jobs:
+  verify:
+    name: tag, version and CHANGELOG
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: version
+        run: |
+          version="$(python3 -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')"
+          echo "version=$version" >>"$GITHUB_OUTPUT"
+      - name: check
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          if [ "$REF_TYPE" = tag ]; then
+            python3 scripts/release_check.py --tag "$REF_NAME" --notes notes.md
+          else
+            python3 scripts/release_check.py --notes notes.md # dry run: format only
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: notes
+          path: notes.md
+
+  check:
+    name: make check and pip-audit
+    needs: verify
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: "3.13"
+      - run: uv sync --all-groups --frozen
+      - run: make check
+      - run: make audit
+
+  scenarios:
+    name: every scenario (Podman, read-only containers)
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: "3.13"
+      - name: podman-compose
+        run: |
+          uv tool install podman-compose==1.3.0
+          podman --version && podman-compose version
+      - run: deploy/all-tests.sh
+
+  image:
+    name: image amd64 and arm64, Trivy
+    needs: verify
+    runs-on: ubuntu-24.04
+    env:
+      VERSION: ${{ needs.verify.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        with:
+          platforms: arm64
+      - name: build
+        run: |
+          for arch in amd64 arm64; do
+            podman build --format docker --platform "linux/$arch" \
+              --build-arg VERSION="$VERSION" --build-arg REVISION="$GITHUB_SHA" \
+              --build-arg CREATED="$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+              -t "localhost/h42-pki:$VERSION-$arch" .
+          done
+      - name: each architecture starts read-only
+        run: |
+          for arch in amd64 arm64; do
+            podman run --rm --platform "linux/$arch" --read-only --tmpfs /tmp \
+              "localhost/h42-pki:$VERSION-$arch" h42pki version | grep -Fx "$VERSION"
+          done
+      - name: Trivy
+        run: |
+          for arch in amd64 arm64; do
+            scripts/trivy-scan.sh "localhost/h42-pki:$VERSION-$arch"
+          done
+      - name: save
+        run: |
+          mkdir -p images
+          for arch in amd64 arm64; do
+            podman save --format oci-archive -o "images/$arch.tar" "localhost/h42-pki:$VERSION-$arch"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: images
+          path: images/
+          retention-days: 7
+
+  publish:
+    name: publish to ghcr.io
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [verify, check, scenarios, image]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    env:
+      VERSION: ${{ needs.verify.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: images
+          path: images
+      - name: manifest
+        run: |
+          podman manifest create "localhost/h42-pki:$VERSION"
+          for arch in amd64 arm64; do
+            podman manifest add "localhost/h42-pki:$VERSION" "oci-archive:images/$arch.tar"
+          done
+          podman manifest inspect "localhost/h42-pki:$VERSION"
+      - name: push X.Y.Z, X.Y, X, latest
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          printf '%s' "$TOKEN" | podman login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          minor="${VERSION%.*}"
+          major="${VERSION%%.*}"
+          for tag in "$VERSION" "$minor" "$major" latest; do
+            podman manifest push --all "localhost/h42-pki:$VERSION" "docker://$IMAGE:$tag"
+          done
+          podman logout ghcr.io
+
+  release:
+    name: GitHub release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [verify, publish]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: notes
+      - name: release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.verify.outputs.version }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          {
+            cat notes.md
+            printf '\n## Image\n\n    podman pull %s:%s\n' "$IMAGE" "$VERSION"
+          } >release.md
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "h42-pki $VERSION" --notes-file release.md
