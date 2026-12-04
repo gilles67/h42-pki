@@ -1,16 +1,17 @@
 """Schema migrations (ADR-0023): models without migration, migrated schema, status, rollback."""
 
 import asyncio
-import re
 import sqlite3
 import stat
 import sys
 from collections.abc import AsyncIterator
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
 from pydantic import ValidationError
 from tortoise import Tortoise, connections
+from tortoise.exceptions import IntegrityError
 from tortoise.migrations.autodetector import MigrationAutodetector
 from typer.testing import CliRunner
 
@@ -24,12 +25,15 @@ from h42pki.services.schema import (
     MIGRATION_TABLE,
     apply_migrations,
     apps_config,
+    code_migrations,
     schema_status,
 )
 from tests.cli_helpers import plain
 
 FAKE_MIGRATIONS = "h42pki_test_migrations"
 INITIAL = Path(__file__).parents[2] / "src" / "h42pki" / "migrations" / "0001_initial.py"
+CODE = tuple(code_migrations())  # the real migrations, in order
+LATEST = CODE[-1]
 
 
 async def _open(path: Path) -> None:
@@ -45,25 +49,32 @@ async def database(tmp_path: Path) -> AsyncIterator[Path]:
 
 
 def _schema(path: Path) -> dict[str, object]:
-    """Tables, columns, foreign keys, indexes and table SQL (comments and spacing removed)."""
+    """Tables, columns (by name), foreign keys and indexes (by columns), as SQLite reports them.
+
+    Column order and the text of CREATE TABLE are not compared: a migration that adds a column
+    puts it last, and a unique constraint added later is an index rather than an inline UNIQUE.
+    """
     with sqlite3.connect(path) as db:
         result: dict[str, object] = {}
         tables = db.execute(
-            "SELECT name, sql FROM sqlite_master WHERE type = 'table' "
+            "SELECT name FROM sqlite_master WHERE type = 'table' "
             "AND name NOT LIKE 'sqlite_%' AND name != ?",
             (MIGRATION_TABLE,),
         ).fetchall()
-        for name, sql in tables:
+        for (name,) in tables:
             indexes = []
             for row in db.execute(f"PRAGMA index_list('{name}')"):
                 columns = [c[2] for c in db.execute(f"PRAGMA index_info('{row[1]}')")]
-                indexes.append((row[2], tuple(columns)))
-            result[name] = (
-                db.execute(f"PRAGMA table_info('{name}')").fetchall(),
-                sorted(db.execute(f"PRAGMA foreign_key_list('{name}')").fetchall()),
-                sorted(indexes),
-                " ".join(re.sub(r"/\*.*?\*/", "", sql, flags=re.S).split()),
+                indexes.append((row[2], tuple(columns)))  # (unique, columns)
+            columns = sorted(
+                (row[1], row[2], row[3], row[4], row[5])  # name, type, not null, default, pk
+                for row in db.execute(f"PRAGMA table_info('{name}')")
             )
+            foreign_keys = sorted(
+                row[2:]  # table, from, to, on update, on delete, match
+                for row in db.execute(f"PRAGMA foreign_key_list('{name}')")
+            )
+            result[name] = (columns, foreign_keys, sorted(indexes))
         return result
 
 
@@ -95,9 +106,9 @@ async def test_status_of_an_empty_then_migrated_database(database: Path) -> None
     again = await apply_migrations()
 
     assert empty.empty and not empty.up_to_date and empty.version is None
-    assert empty.pending == ("0001_initial",) and empty.latest == "0001_initial"
-    assert applied == ["0001_initial"]
-    assert current.up_to_date and current.version == "0001_initial" and not current.pending
+    assert empty.pending == CODE and empty.latest == LATEST
+    assert applied == list(CODE)
+    assert current.up_to_date and current.version == LATEST and not current.pending
     assert again == []
 
 
@@ -218,7 +229,7 @@ def _backups(path: Path) -> list[str]:
 async def test_empty_database_is_migrated_without_backup(database: Path) -> None:
     prepared = await prepare_schema(_settings(database), Purpose.COMMAND, actor="cli")
 
-    assert prepared.applied == ("0001_initial",) and prepared.backup is None
+    assert prepared.applied == CODE and prepared.backup is None
     assert _backups(database) == []
     assert not await AuditLog.filter(action="db.migrate").exists()  # nothing to tell
 
@@ -330,3 +341,46 @@ async def test_data_migration_is_part_of_the_transaction(
 
     assert await AuditLog.filter(action="before").count() == 1
     assert (await schema_status(FAKE_MIGRATIONS)).pending == ("0002_second",)
+
+
+SECOND = (
+    Path(__file__).parents[2] / "src" / "h42pki" / "migrations" / "0002_acme_order_replacing.py"
+)
+
+
+async def test_0002_on_a_database_at_0001_keeps_the_data(
+    database: Path, fake_migrations: Path
+) -> None:
+    """B61: the real 0002 applied on a database at 0001 that holds ACME orders."""
+    await apply_migrations(FAKE_MIGRATIONS)  # 0001 only
+    connection = connections.get("default")
+    await connection.execute_script("PRAGMA foreign_keys = OFF")  # no account nor certificate
+    replaced, other = str(uuid4()), str(uuid4())
+    rows = [  # (id, status, replaces, created_at)
+        (str(uuid4()), "pending", replaced, "2026-12-01T10:00:00+00:00"),  # older duplicate
+        (str(uuid4()), "valid", replaced, "2026-12-02T10:00:00+00:00"),  # most recent: holds it
+        (str(uuid4()), "invalid", other, "2026-12-03T10:00:00+00:00"),  # failed: holds nothing
+        (str(uuid4()), "ready", None, "2026-12-03T11:00:00+00:00"),
+    ]
+    for order_id, status, replaces, created in rows:
+        await connection.execute_query(
+            "INSERT INTO acme_order (id, created_at, updated_at, account_id, profile_id, status, "
+            "expires_at, identifiers, replaces_id) VALUES (?, ?, ?, ?, ?, ?, ?, '[]', ?)",
+            [order_id, created, created, str(uuid4()), str(uuid4()), status, created, replaces],
+        )
+    (fake_migrations / SECOND.name).write_text(SECOND.read_text(encoding="utf-8"), "utf-8")
+
+    applied = await apply_migrations(FAKE_MIGRATIONS)
+
+    _, after = await connection.execute_query(
+        "SELECT id, status, replaces_id, replacing FROM acme_order ORDER BY created_at"
+    )
+    assert applied == [SECOND.stem]
+    assert [(row["id"], row["status"], row["replaces_id"]) for row in after] == [
+        (order_id, status, replaces) for order_id, status, replaces, _ in rows
+    ]
+    assert [row["replacing"] for row in after] == [None, replaced, None, None]
+    with pytest.raises(IntegrityError):  # the database now refuses a second holder
+        await connection.execute_query(
+            "UPDATE acme_order SET replacing = ? WHERE id = ?", [replaced, rows[0][0]]
+        )

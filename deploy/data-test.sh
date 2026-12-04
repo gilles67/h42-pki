@@ -173,7 +173,8 @@ issue "$NAME-b" fourth
 expect "$(ocsp_status fourth)" good "OCSP of a new certificate"
 schema="$(curl -fsS "http://127.0.0.1:$HTTP_PORT/health" |
   sed -n 's/.*"schema_version":"\([^"]*\)".*/\1/p')"
-expect "$schema" 0001_initial "schema version in /health"
+latest="$(basename "$(ls "$ROOT_DIR"/src/h42pki/migrations/0*.py | sort | tail -n 1)" .py)"
+expect "$schema" "$latest" "schema version in /health"
 
 step "6. the old passphrase no longer starts the server"
 "$CONTAINER_ENGINE" stop -t 30 "$NAME-b" >/dev/null

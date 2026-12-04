@@ -391,3 +391,52 @@ async def test_failed_replacement_frees_the_certificate(
     retried, renewed = await issued(acme_client, app, "retry.example.test", replaces=replaces)
 
     assert retried.status_code == 201 and renewed is not None
+
+
+async def test_regression_B61_one_active_replacement_in_the_database(
+    acme_client: AcmeClient, app: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two newOrder with the same replaces at the same time: the database keeps only one, even
+    when both pass the check before either inserts (the check is made to pass here)."""
+    from h42pki.core.acme.ari import cert_id
+    from h42pki.models import AcmeOrder, OrderStatus
+    from h42pki.services.acme.orders import OrderService
+
+    _, leaf = await issued(acme_client, app, "race.example.test")
+    replaces = cert_id(leaf)
+    original = OrderService._replaced
+
+    async def unchecked(self: OrderService, account: Any, text: str) -> Any:
+        from h42pki.services.acme.ari import certificate_of
+
+        await original(self, account, text)  # still checks ownership
+        return await certificate_of(text)
+
+    monkeypatch.setattr(OrderService, "_replaced", unchecked)
+    body = {"identifiers": [{"type": "dns", "value": "race.example.test"}], "replaces": replaces}
+
+    first = await acme_client.post(acme_client.directory["newOrder"], body)
+    second = await acme_client.post(acme_client.directory["newOrder"], body)
+
+    assert first.status_code == 201
+    assert second.status_code == 409 and problem(second) == "alreadyReplaced"
+    holders = await AcmeOrder.filter(replacing__isnull=False)
+    assert len(holders) == 1 and holders[0].status is OrderStatus.PENDING
+
+
+async def test_regression_B61_concurrent_new_orders(acme_client: AcmeClient, app: Any) -> None:
+    import asyncio
+
+    from h42pki.core.acme.ari import cert_id
+
+    _, leaf = await issued(acme_client, app, "both.example.test")
+    body = {
+        "identifiers": [{"type": "dns", "value": "both.example.test"}],
+        "replaces": cert_id(leaf),
+    }
+
+    answers = await asyncio.gather(
+        *(acme_client.post(acme_client.directory["newOrder"], body) for _ in range(2))
+    )
+
+    assert sorted(answer.status_code for answer in answers) == [201, 409]

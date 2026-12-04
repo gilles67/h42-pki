@@ -118,6 +118,9 @@ class AcmeOrder(TimestampedModel):
         "models.Certificate", related_name="acme_replacements", null=True,
         on_delete=fields.SET_NULL,
     )  # fmt: skip
+    # Id of the replaced certificate while the order is not invalid, NULL otherwise: the unique
+    # constraint lets one active order at most replace a certificate (B61; NULLs are distinct).
+    replacing = fields.CharField(max_length=36, null=True, unique=True)
 
     account_id: UUID
     profile_id: UUID

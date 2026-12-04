@@ -8,7 +8,10 @@ from typer.testing import CliRunner
 
 from h42pki.cli import app
 from h42pki.config import ENV_PREFIX, get_settings
+from h42pki.services.schema import code_migrations
 from tests.cli_helpers import plain
+
+LATEST = code_migrations()[-1]
 
 runner = CliRunner()
 
@@ -33,7 +36,7 @@ def test_status_of_a_new_database_changes_nothing(database: Path) -> None:
     second = invoke("db", "status")
 
     assert first.exit_code == 1 and "status: empty" in plain(first)
-    assert "schema version: - (code: 0001_initial)" in plain(first)
+    assert f"schema version: - (code: {LATEST})" in plain(first)
     assert second.exit_code == 1  # status never migrates
 
 
@@ -42,10 +45,10 @@ def test_upgrade_then_status(database: Path) -> None:
     status = invoke("db", "status")
     again = invoke("db", "upgrade")
 
-    assert upgrade.exit_code == 0 and "applied: 0001_initial" in plain(upgrade)
+    assert upgrade.exit_code == 0 and f"applied: {', '.join(code_migrations())}" in plain(upgrade)
     assert "backup" not in plain(upgrade)  # nothing to save in an empty database
     assert status.exit_code == 0 and "status: up to date" in plain(status)
-    assert "schema version: 0001_initial (code: 0001_initial)" in plain(status)
+    assert f"schema version: {LATEST} (code: {LATEST})" in plain(status)
     assert again.exit_code == 0 and "nothing to apply" in plain(again)
     assert not (database.parent / "backups").exists()
 

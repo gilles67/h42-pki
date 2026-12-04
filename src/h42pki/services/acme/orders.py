@@ -15,6 +15,7 @@ from uuid import UUID
 
 from cryptography import x509
 from cryptography.hazmat.primitives import serialization
+from tortoise.exceptions import IntegrityError
 from tortoise.transactions import in_transaction
 
 from h42pki.core.acme import states
@@ -114,6 +115,7 @@ class OrderService:
                     f"the profile {profile} does not allow {identifier.type} identifiers",
                 )
         replaced = await self._replaced(account, body.replaces) if body.replaces else None
+        holding = str(replaced.id) if replaced is not None else None
         now = datetime.now(UTC)
         if self._limiter is not None:
             await check_new_order(
@@ -123,6 +125,30 @@ class OrderService:
         authz_expires = min(
             expires, now + timedelta(hours=context.settings.authorization_lifetime_hours)
         )
+        try:
+            order = await self._create_order(
+                account, record, expires, authz_expires, identifiers, replaced, holding, profile
+            )
+        except IntegrityError:
+            # Another order took the certificate between the check and the insert (B61).
+            if holding is None:
+                raise
+            raise AcmeError(
+                "alreadyReplaced", "replaces: that certificate is already replaced"
+            ) from None
+        return await self.view(context, order)
+
+    @staticmethod
+    async def _create_order(
+        account: AcmeAccount,
+        record: Profile,
+        expires: datetime,
+        authz_expires: datetime,
+        identifiers: list[Identifier],
+        replaced: Certificate | None,
+        holding: str | None,
+        profile: str,
+    ) -> AcmeOrder:
         async with in_transaction():
             order = await AcmeOrder.create(
                 account=account,
@@ -130,6 +156,7 @@ class OrderService:
                 expires_at=expires,
                 identifiers=[identifier.document() for identifier in identifiers],
                 replaces=replaced,
+                replacing=holding,
             )
             for identifier in identifiers:
                 authorization = await AcmeAuthorization.create(
@@ -156,10 +183,9 @@ class OrderService:
                     "replaces": replaced.serial_hex if replaced is not None else None,
                 },
             )
-        return await self.view(context, order)
+        return order
 
-    @staticmethod
-    async def _replaced(account: AcmeAccount, text: str) -> Certificate:
+    async def _replaced(self, account: AcmeAccount, text: str) -> Certificate:
         """RFC 9773 section 5: the certificate this order replaces (``replaces``).
 
         It must have been issued to this account by ACME, and not be replaced already by another
@@ -174,12 +200,11 @@ class OrderService:
             raise AcmeError(
                 "unauthorized", "replaces: this account did not obtain that certificate"
             )
-        if (
-            await AcmeOrder.filter(replaces_id=record.id)
-            .exclude(status=OrderStatus.INVALID)
-            .exists()
-        ):
-            raise AcmeError("alreadyReplaced", "replaces: that certificate is already replaced")
+        holder = await AcmeOrder.get_or_none(replacing=str(record.id))
+        if holder is not None:
+            await self.refresh(holder)  # an expired order becomes invalid and frees it
+            if holder.status is not OrderStatus.INVALID:
+                raise AcmeError("alreadyReplaced", "replaces: that certificate is already replaced")
         return record
 
     # --- reading --------------------------------------------------------------------------
@@ -284,6 +309,8 @@ class OrderService:
         certificate_id: UUID | None = None,
     ) -> None:
         changes: dict[str, Any] = {"status": status}
+        if status is OrderStatus.INVALID:
+            changes["replacing"] = None  # a failed replacement frees the certificate (B61)
         if error is not None:
             changes["error"] = error
         if certificate_id is not None:
