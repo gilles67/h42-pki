@@ -1,0 +1,3 @@
+# Vulnerabilities that pip-audit reports but that do not apply to h42-pki (ADR-0024).
+# One ID per line, followed by `# justification` (who checked, when, why it does not apply).
+# Remove a line as soon as a fixed version is locked. Empty: nothing is ignored.

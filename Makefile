@@ -15,7 +15,7 @@ LABEL_ARGS := --build-arg VERSION=$(VERSION) --build-arg REVISION=$(GIT_REV) \
 	--build-arg CREATED=$(CREATED)
 PLATFORMS ?= linux/amd64,linux/arm64
 
-.PHONY: install fmt lint typecheck test check run image image-multiarch scenarios
+.PHONY: install fmt lint typecheck test check run image image-multiarch audit scan scenarios
 
 install:
 	uv sync --all-groups
@@ -48,6 +48,14 @@ image-multiarch:
 	podman manifest rm $(IMAGE):$(VERSION) 2>/dev/null || true
 	podman build $(BUILD_OPTIONS) $(LABEL_ARGS) --platform $(PLATFORMS) \
 		--manifest $(IMAGE):$(VERSION) .
+
+# pip-audit of the locked runtime dependencies (.pip-audit-ignore for justified exceptions).
+audit:
+	scripts/pip-audit.sh
+
+# Trivy on the local image: CRITICAL and HIGH with a fix fail (.trivyignore for exceptions).
+scan:
+	CONTAINER_ENGINE=$(ENGINE) scripts/trivy-scan.sh $(IMAGE):$(VERSION)
 
 # Every scenario of deploy/, read-only containers, one after the other (docs/release.md).
 scenarios:
