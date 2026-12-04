@@ -116,6 +116,10 @@ class EnrollOut(Schema):
         default=None, description="Chain of the parent CA, root included (issued only)."
     )
     reason: str | None = Field(default=None, description="Why it was rejected or failed.")
+    validity_truncated: bool = Field(
+        default=False,
+        description="The certificate ends with the certificate of the parent CA (issued only).",
+    )
 
     @classmethod
     def from_enrolment(cls, enrolment: Enrolment) -> "EnrollOut":
@@ -134,6 +138,7 @@ class EnrollOut(Schema):
                 else None
             ),
             reason=request.rejection_reason or request.metadata.get("failure"),
+            validity_truncated=bool(request.metadata.get("validity_truncated")),
         )
 
 

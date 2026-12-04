@@ -1,6 +1,6 @@
 """Errors raised by ``h42pki.core``. Messages never contain key material or passphrases."""
 
-from h42pki.errors import H42Error, InvalidRequest, NotFound
+from h42pki.errors import H42Error, InvalidRequest, NotFound, ServiceUnavailable
 
 
 class UnsupportedAlgorithm(InvalidRequest):
@@ -19,6 +19,13 @@ class InvalidExtensions(InvalidRequest):
 
 class InvalidValidity(InvalidRequest):
     title = "Invalid Validity"
+
+
+class IssuerExpiresTooSoon(ServiceUnavailable):
+    """The certificate of the issuing CA ends within issuance.min_validity_hours: the request is
+    fine, the CA can no longer serve it (503, whatever the channel)."""
+
+    title = "Issuing CA Expires Too Soon"
 
 
 class NotARootCA(InvalidRequest):

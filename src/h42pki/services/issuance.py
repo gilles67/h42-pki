@@ -2,9 +2,10 @@
 
 import asyncio
 import hashlib
+import logging
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import asdict, dataclass, replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
@@ -50,7 +51,10 @@ from h42pki.models import (
 )
 from h42pki.services.authority import AuthorityService
 from h42pki.services.profiles import ProfileService, spec_of
+from h42pki.services.settings import SettingsService
 from h42pki.services.x509_fields import signed_fields
+
+log = logging.getLogger(__name__)
 
 CA_ROLE_REQUIRED = "a CA certificate (profile sub_ca) needs the admin role"
 
@@ -127,6 +131,12 @@ def _constraints_of(request: CertificateRequest) -> SubCaConstraints:
         validity_days=federation["validity_days"],
         auto_approve=federation["auto_approve"],
     )
+
+
+async def min_validity() -> timedelta:
+    """issuance.min_validity_hours, read at each issuance (hot)."""
+    hours = (await SettingsService().effective()).issuance.min_validity_hours
+    return timedelta(hours=hours)
 
 
 class IssuanceService:
@@ -302,7 +312,14 @@ class IssuanceService:
                 parsed = replace(parsed, key_algorithm=server_key_algorithm(parsed, spec))
             now = datetime.now(UTC)
             issuer_cert = await self._issuer_certificate(authority, now)
-            plan = plan_issuance(parsed, spec, issuer_cert, validity_days=validity_days, now=now)
+            plan = plan_issuance(
+                parsed,
+                spec,
+                issuer_cert,
+                validity_days=validity_days,
+                now=now,
+                min_validity=await min_validity(),
+            )
         except H42Error as exc:
             await self._audit_refusal(
                 exc, csr=csr, parsed=parsed, profile_name=profile_name, actor=actor, channel=channel
@@ -421,7 +438,14 @@ class IssuanceService:
         parsed = parse_csr(csr_der)
         now = datetime.now(UTC)
         issuer_cert = await self._issuer_certificate(authority, now)
-        plan = plan_issuance(parsed, spec, issuer_cert, validity_days=validity_days, now=now)
+        plan = plan_issuance(
+            parsed,
+            spec,
+            issuer_cert,
+            validity_days=validity_days,
+            now=now,
+            min_validity=await min_validity(),
+        )
         async with in_transaction():
             request = await CertificateRequest.create(
                 csr_der=csr_der,
@@ -535,6 +559,7 @@ class IssuanceService:
             authority = await self._authorities.get_issuing()
             issuer_cert, issuer_key = await self._authorities.signing_material(authority, now=now)
             urls = publication_urls(authority)
+            minimum = await min_validity()
             issued = await asyncio.to_thread(
                 build_issued,
                 parsed,
@@ -543,6 +568,7 @@ class IssuanceService:
                 issuer_key,
                 validity_days=request.requested_validity_days,
                 now=now,
+                min_validity=minimum,
                 ca_issuers_url=urls.ca_issuers_url,
                 crl_url=urls.crl_url,
                 ocsp_url=urls.ocsp_url,
@@ -556,6 +582,18 @@ class IssuanceService:
             **request.metadata,
             "validity_truncated": issued.validity_truncated,
         }
+        truncation: dict[str, Any] = {}
+        if issued.validity_truncated:
+            requested = issued.requested_not_after.isoformat()
+            metadata["requested_not_after"] = requested
+            truncation = {"requested_not_after": requested}
+            log.warning(
+                "certificate %s (profile %s) ends on %s, with the CA certificate, instead of %s",
+                fields["serial_hex"],
+                profile.name,
+                fields["not_after"].isoformat(),
+                requested,
+            )
         async with in_transaction():
             private_key: PrivateKey | None = None
             if held_key is not None:
@@ -619,6 +657,7 @@ class IssuanceService:
                     "subject_dn": fields["subject_dn"],
                     "not_after": fields["not_after"].isoformat(),
                     "validity_truncated": issued.validity_truncated,
+                    **truncation,
                     "decided_by": decided_by,
                     "channel": request.channel.value,
                     **(

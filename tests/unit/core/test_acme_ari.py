@@ -78,3 +78,32 @@ def test_window_of_a_revoked_certificate() -> None:
     start, end = suggested_window(now, now + timedelta(days=47), revoked=True, now=now)
 
     assert start < end < now
+
+
+def test_window_of_a_truncated_certificate(key_for: object) -> None:
+    """The window follows the real lifetime: a certificate cut to the CA end (lot 7c) gets its
+    renewal window within that shorter life, not within the 47 days the profile asked for."""
+    from h42pki.core.keys import KeyAlgorithm
+    from h42pki.core.profiles import BUILTIN_PROFILES
+    from tests.unit.core.test_issued import NOW, _issue, _root
+
+    issuer_key = key_for(KeyAlgorithm.EC_P256)  # type: ignore[operator]
+    short_root = _root(issuer_key, validity_days=12)
+    issued = _issue(
+        (short_root, issuer_key),
+        "tls_server",
+        key_for(KeyAlgorithm.EC_P256),
+        sans=["dns:a"],  # type: ignore[operator]
+    )
+    leaf = issued.certificate
+
+    start, end = suggested_window(
+        leaf.not_valid_before_utc, leaf.not_valid_after_utc, revoked=False, now=NOW
+    )
+
+    assert issued.validity_truncated
+    assert BUILTIN_PROFILES["tls_server"].validity_days == 47
+    lifetime = leaf.not_valid_after_utc - leaf.not_valid_before_utc
+    assert lifetime == timedelta(days=12)
+    assert start == leaf.not_valid_before_utc + lifetime * 2 / 3
+    assert end == leaf.not_valid_before_utc + lifetime * 5 / 6 < leaf.not_valid_after_utc

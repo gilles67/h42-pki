@@ -81,6 +81,7 @@ EXPECTED_LEVELS = {
     "backup.keep": ("hot", ()),
     "backup.pre_migration_keep": ("hot", ()),
     "issuance.pending_expiry_days": ("hot", ()),
+    "issuance.min_validity_hours": ("hot", ()),
     "acme.order_retention_days": ("hot", ()),
     "enrollment.credential_retention_days": ("hot", ()),
     "audit.retention_days": ("hot", ()),
@@ -126,6 +127,7 @@ def test_defaults() -> None:
     assert (settings.backup.enabled, settings.backup.interval_hours) == (True, 24)
     assert (settings.backup.keep, settings.backup.pre_migration_keep) == (7, 5)
     assert settings.issuance.pending_expiry_days == 30
+    assert settings.issuance.min_validity_hours == 24
     assert settings.acme.order_retention_days == 30
     assert settings.enrollment.credential_retention_days == 90
     assert settings.audit.retention_days is None

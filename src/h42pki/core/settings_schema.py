@@ -109,6 +109,16 @@ class IssuanceSettings(_Section):
         ge=1,
         le=3650,
     )
+    min_validity_hours: int = _setting(
+        24,
+        apply=ApplyLevel.HOT,
+        description=(
+            "A certificate ends at the end of the CA certificate at the latest; when less than "
+            "this is left on the CA certificate, nothing more is issued (503)."
+        ),
+        ge=1,
+        le=8760,
+    )
 
     @field_validator("disabled_profiles")
     @classmethod

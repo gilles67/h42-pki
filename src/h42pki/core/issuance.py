@@ -2,7 +2,7 @@
 
 import ipaddress
 from dataclasses import dataclass, replace
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import assert_never
 
 from cryptography import x509
@@ -13,6 +13,7 @@ from h42pki.core.errors import (
     InvalidSan,
     InvalidSubject,
     InvalidValidity,
+    IssuerExpiresTooSoon,
     NotARootCA,
     PathLengthExceeded,
     ProfileViolation,
@@ -109,12 +110,14 @@ class IssuancePlan:
     not_before: datetime
     not_after: datetime
     validity_truncated: bool
+    requested_not_after: datetime  # before truncation to the issuer
 
 
 @dataclass(frozen=True)
 class IssuedCertificate:
     certificate: x509.Certificate
     validity_truncated: bool
+    requested_not_after: datetime
 
 
 def _issuer_basic_constraints(issuer_cert: x509.Certificate) -> x509.BasicConstraints:
@@ -164,20 +167,24 @@ def _validity(
     issuer_cert: x509.Certificate,
     validity_days: int | None,
     now: datetime,
-) -> tuple[datetime, datetime, bool]:
+    min_validity: timedelta,
+) -> tuple[datetime, datetime, datetime]:
+    """``(not_before, not_after, requested_not_after)``; the end never outlives the issuer."""
     days = spec.validity_days if validity_days is None else validity_days
     if days > spec.max_validity_days:
         raise InvalidValidity(
             f"profile {spec.name} allows at most {spec.max_validity_days} days, not {days}"
         )
-    not_before, not_after = validity_window(now, days)
+    not_before, requested = validity_window(now, days)
     issuer_not_after = issuer_cert.not_valid_after_utc
-    truncated = not_after > issuer_not_after
-    if truncated:
-        not_after = issuer_not_after  # never outlive the issuer (CLAUDE.md section 6.5)
-    if not_after <= not_before:
-        raise InvalidValidity("the issuing CA certificate expires too soon")
-    return not_before, not_after, truncated
+    left = issuer_not_after - not_before
+    if left <= timedelta(0) or left < min_validity:
+        hours = int(min_validity.total_seconds() // 3600)
+        raise IssuerExpiresTooSoon(
+            f"the certificate of the issuing CA ends on {issuer_not_after.isoformat()}, in less "
+            f"than {hours} hours (issuance.min_validity_hours): nothing more is issued"
+        )
+    return not_before, min(requested, issuer_not_after), requested  # CLAUDE.md section 6.5
 
 
 def _extensions(
@@ -218,8 +225,12 @@ def plan_issuance(
     *,
     validity_days: int | None,
     now: datetime,
+    min_validity: timedelta = timedelta(0),
 ) -> IssuancePlan:
     """Apply ``spec`` to a parsed CSR. Pure and key-less: also used to check a request early.
+
+    The end is cut to the end of the issuer certificate (``validity_truncated``); when less than
+    ``min_validity`` is left on it, the request is refused (``IssuerExpiresTooSoon``).
 
     Violations raise explicit errors (422) instead of silently dropping what was asked.
     """
@@ -230,14 +241,17 @@ def plan_issuance(
     issuer_basic = _issuer_basic_constraints(issuer_cert)
     _check_sans(parsed, spec)
     _check_subject(parsed, spec)
-    not_before, not_after, truncated = _validity(spec, issuer_cert, validity_days, now)
+    not_before, not_after, requested = _validity(
+        spec, issuer_cert, validity_days, now, min_validity
+    )
     return IssuancePlan(
         subject=parsed.subject.x509_name(),
         sans=normalized_sans(parsed.sans),
         extensions=_extensions(parsed, spec, issuer_basic),
         not_before=not_before,
         not_after=not_after,
-        validity_truncated=truncated,
+        validity_truncated=not_after < requested,
+        requested_not_after=requested,
     )
 
 
@@ -272,6 +286,7 @@ def build_issued(
     *,
     validity_days: int | None,
     now: datetime,
+    min_validity: timedelta = timedelta(0),
     ca_issuers_url: str | None = None,
     crl_url: str | None = None,
     ocsp_url: str | None = None,
@@ -285,7 +300,14 @@ def build_issued(
     - AIA OCSP ``ocsp_url`` and CRL distribution point ``crl_url``, when given, whatever the
       profile (CA certificates and the built-in HTTPS certificate included).
     """
-    plan = plan_issuance(csr, profile_spec, issuer_cert, validity_days=validity_days, now=now)
+    plan = plan_issuance(
+        csr,
+        profile_spec,
+        issuer_cert,
+        validity_days=validity_days,
+        now=now,
+        min_validity=min_validity,
+    )
     public_key = csr.public_key
     builder = (
         x509.CertificateBuilder()
@@ -340,4 +362,8 @@ def build_issued(
 
     certificate = builder.sign(issuer_key, signature_hash(issuer_key))
     certificate.verify_directly_issued_by(issuer_cert)
-    return IssuedCertificate(certificate=certificate, validity_truncated=plan.validity_truncated)
+    return IssuedCertificate(
+        certificate=certificate,
+        validity_truncated=plan.validity_truncated,
+        requested_not_after=plan.requested_not_after,
+    )

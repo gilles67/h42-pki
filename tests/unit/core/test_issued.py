@@ -17,11 +17,17 @@ from h42pki.core.errors import (
     InvalidSan,
     InvalidSubject,
     InvalidValidity,
+    IssuerExpiresTooSoon,
     PathLengthExceeded,
     ProfileViolation,
 )
 from h42pki.core.extensions import Extensions
-from h42pki.core.issuance import IssuedCertificate, build_issued, build_self_signed
+from h42pki.core.issuance import (
+    IssuedCertificate,
+    build_issued,
+    build_self_signed,
+    plan_issuance,
+)
 from h42pki.core.keys import KeyAlgorithm, SupportedPrivateKey
 from h42pki.core.names import Subject
 from h42pki.core.profiles import BUILTIN_PROFILES, ProfileSpec
@@ -366,6 +372,75 @@ def test_validity_truncated_to_the_issuer(key_for: KeyFor) -> None:
 
     assert issued.validity_truncated
     assert issued.certificate.not_valid_after_utc == short_root.not_valid_after_utc
+
+
+def test_requested_end_before_the_issuer_end_is_kept(key_for: KeyFor) -> None:
+    issuer_key = key_for(KeyAlgorithm.EC_P256)
+    root = (_root(issuer_key, validity_days=60), issuer_key)
+
+    issued = _issue(root, "tls_server", key_for(KeyAlgorithm.EC_P256), sans=["dns:a"])
+
+    assert not issued.validity_truncated
+    assert issued.requested_not_after == issued.certificate.not_valid_after_utc
+    assert issued.certificate.not_valid_after_utc < root[0].not_valid_after_utc
+
+
+def test_truncation_records_the_requested_end(key_for: KeyFor) -> None:
+    issuer_key = key_for(KeyAlgorithm.EC_P256)
+    short_root = _root(issuer_key, validity_days=30)
+
+    plan = plan_issuance(
+        parse_csr(csr_pem(make_csr(key_for(KeyAlgorithm.EC_P256), sans=["dns:a"]))),
+        BUILTIN_PROFILES["tls_server"],
+        short_root,
+        validity_days=None,
+        now=NOW,
+        min_validity=timedelta(hours=24),
+    )
+
+    assert plan.validity_truncated and plan.not_after == short_root.not_valid_after_utc
+    assert plan.requested_not_after - plan.not_before == timedelta(days=47)
+
+
+@pytest.mark.parametrize(
+    ("hours", "refused"), [(24, False), (24 * 29, False), (24 * 30 + 1, True), (8760, True)]
+)
+def test_minimum_left_on_the_issuer(key_for: KeyFor, hours: int, refused: bool) -> None:
+    """30 days left on the issuer certificate: refused only above that minimum."""
+    issuer_key = key_for(KeyAlgorithm.EC_P256)
+    short_root = _root(issuer_key, validity_days=30)
+    csr = parse_csr(csr_pem(make_csr(key_for(KeyAlgorithm.EC_P256), sans=["dns:a"])))
+
+    def plan() -> object:
+        return plan_issuance(
+            csr,
+            BUILTIN_PROFILES["tls_server"],
+            short_root,
+            validity_days=None,
+            now=NOW,
+            min_validity=timedelta(hours=hours),
+        )
+
+    if refused:
+        with pytest.raises(IssuerExpiresTooSoon, match=f"less than {hours} hours"):
+            plan()
+    else:
+        plan()
+
+
+def test_expired_issuer_is_refused(key_for: KeyFor) -> None:
+    issuer_key = key_for(KeyAlgorithm.EC_P256)
+    short_root = _root(issuer_key, validity_days=1)
+    csr = parse_csr(csr_pem(make_csr(key_for(KeyAlgorithm.EC_P256), sans=["dns:a"])))
+
+    with pytest.raises(IssuerExpiresTooSoon):
+        plan_issuance(
+            csr,
+            BUILTIN_PROFILES["tls_server"],
+            short_root,
+            validity_days=None,
+            now=NOW + timedelta(days=2),
+        )
 
 
 # --- CA certificates and path length ---------------------------------------------------------
