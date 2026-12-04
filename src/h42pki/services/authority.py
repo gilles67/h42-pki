@@ -4,6 +4,7 @@ import asyncio
 from datetime import UTC, datetime
 
 from cryptography import x509
+from tortoise.exceptions import DoesNotExist
 from tortoise.transactions import in_transaction
 
 from h42pki.core.extensions import BasicConstraints, Extensions, KeyUsage
@@ -16,6 +17,7 @@ from h42pki.core.publication import (
     validate_authority_name,
 )
 from h42pki.core.serial import new_serial_hex
+from h42pki.core.validity import CaExpiry, ca_expiry
 from h42pki.errors import (
     Conflict,
     InvalidRequest,
@@ -35,6 +37,7 @@ from h42pki.models import (
     KeyPurpose,
     PrivateKey,
 )
+from h42pki.services.settings import SettingsService
 from h42pki.services.x509_fields import signed_fields
 
 ROOT_KEY_USAGE = KeyUsage(key_cert_sign=True, crl_sign=True, digital_signature=True)
@@ -205,6 +208,27 @@ class AuthorityService:
             .first()
         )
         return authority.status if authority is not None else None
+
+    @staticmethod
+    async def expiry(now: datetime | None = None) -> CaExpiry | None:
+        """Expiry of the certificate of the local CA (authority.expiry_warning_days); None
+        without a local CA certificate."""
+        authority = (
+            await Authority.filter(kind=AuthorityKind.LOCAL, status__in=CURRENT_STATUSES)
+            .order_by("status")
+            .prefetch_related("certificate")
+            .first()
+        )
+        if authority is None:
+            return None
+        try:
+            certificate = await authority.certificate
+        except DoesNotExist:
+            return None
+        if certificate is None:
+            return None
+        days = (await SettingsService().effective()).authority.expiry_warning_days
+        return ca_expiry(certificate.not_after, now or datetime.now(UTC), days)
 
     async def get_local(self) -> Authority:
         authority = await self.find_local()

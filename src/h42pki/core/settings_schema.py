@@ -751,6 +751,21 @@ class LoggingSettings(_Section):
     )
 
 
+class AuthoritySettings(_Section):
+    """The local CA itself (lot 7c)."""
+
+    expiry_warning_days: int = _setting(
+        180,
+        apply=ApplyLevel.HOT,
+        description=(
+            "Days before the end of the CA certificate from which /health, healthcheck and "
+            "authority status warn (once a day in the logs); the status stays ok until it ends."
+        ),
+        ge=1,
+        le=3650,
+    )
+
+
 class EnrollmentSettings(_Section):
     """Credentials of the enrollment protocols (ADR-0023)."""
 
@@ -822,6 +837,7 @@ class RuntimeSettings(_Section):
     acme: AcmeSettings = Field(default_factory=AcmeSettings)
     logging: LoggingSettings = Field(default_factory=LoggingSettings)
     backup: BackupSettings = Field(default_factory=BackupSettings)
+    authority: AuthoritySettings = Field(default_factory=AuthoritySettings)
     enrollment: EnrollmentSettings = Field(default_factory=EnrollmentSettings)
     audit: AuditSettings = Field(default_factory=AuditSettings)
 

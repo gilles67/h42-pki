@@ -1,9 +1,12 @@
 """Scheduled tasks: CRL, expired status (B34), purge (B44), parent check (ADR-0017), SCEP RA
 (ADR-0019), ACME validations and nonces (ADR-0020)."""
 
+import logging
+
 from h42pki.keystore import KeyStore
 from h42pki.services.acme.nonces import NonceService
 from h42pki.services.acme.validation import AcmeValidation
+from h42pki.services.authority import AuthorityService
 from h42pki.services.backup import periodic_backup
 from h42pki.services.cleanup import cleanup
 from h42pki.services.crl import CrlService
@@ -13,12 +16,15 @@ from h42pki.services.rate_limit import RateLimiter
 from h42pki.services.scep_ra import ScepRaManager
 from h42pki.tasks.periodic import PeriodicTask
 
+log = logging.getLogger(__name__)
+
 CRL_INTERVAL_SECONDS = 15 * 60.0
 EXPIRY_INTERVAL_SECONDS = 3600.0
 PURGE_INTERVAL_SECONDS = 24 * 3600.0
 # How often the backup task looks whether a backup is due (backup.interval_hours, hot).
 BACKUP_CHECK_INTERVAL_SECONDS = 15 * 60.0
 CLEANUP_INTERVAL_SECONDS = 24 * 3600.0
+CA_EXPIRY_INTERVAL_SECONDS = 24 * 3600.0  # at most one line a day (and one per start)
 PARENT_CHECK_INTERVAL_SECONDS = 24 * 3600.0
 # Shortly after start-up: the listeners of a whole hierarchy restarting together come up first.
 PARENT_CHECK_FIRST_DELAY_SECONDS = 60.0
@@ -31,6 +37,23 @@ def backup_task(database_url: str, *, interval: float | None = None) -> Periodic
         await periodic_backup(database_url)
 
     return PeriodicTask("backup", back_up, interval=interval or BACKUP_CHECK_INTERVAL_SECONDS)
+
+
+async def log_ca_expiry() -> None:
+    """One log line when the CA certificate is near its end or past it (lot 7c)."""
+    expiry = await AuthorityService.expiry()
+    message = expiry.message() if expiry is not None else None
+    if expiry is None or message is None:
+        return
+    if expiry.state == "expired":
+        log.error(message)
+    else:
+        log.warning(message)
+
+
+def ca_expiry_task(*, interval: float | None = None) -> PeriodicTask:
+    """Every day (and at start-up): the expiry of the CA certificate in the logs."""
+    return PeriodicTask("ca_expiry", log_ca_expiry, interval=interval or CA_EXPIRY_INTERVAL_SECONDS)
 
 
 def cleanup_task(*, interval: float | None = None) -> PeriodicTask:

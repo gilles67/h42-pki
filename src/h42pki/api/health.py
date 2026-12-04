@@ -56,6 +56,12 @@ class ScepHealth(BaseModel):
     renewal: Literal["ok", "failing", "unknown"] = "unknown"  # scheduled task of the launcher
 
 
+class AuthorityExpiry(BaseModel):
+    not_after: datetime
+    days_left: int
+    state: Literal["ok", "expiring", "expired"]  # authority.expiry_warning_days
+
+
 class Health(BaseModel):
     status: Literal["ok", "degraded", "unavailable"]
     version: str
@@ -63,6 +69,7 @@ class Health(BaseModel):
     schema_version: str | None  # last applied migration (ADR-0023)
     heartbeat_age_seconds: float | None
     authority: str  # status of the local CA, or "none"
+    authority_expiry: AuthorityExpiry | None  # certificate of the local CA (lot 7c)
     listeners: list[str]
     https: Literal["serving", "waiting", "disabled", "unknown"]
     https_certificate: HttpsCertificate | None
@@ -165,13 +172,22 @@ async def _scep(
 async def health(request: Request, response: Response) -> Health:
     launcher = getattr(request.app.state, "launcher", None)
     warnings: list[str] = []
+    # Shown in `warnings` without degrading the status: the CA still works (lot 7c).
+    notices: list[str] = []
     database = await _database_ok()
     authority = "unknown"
     schema: str | None = None
+    expiry: AuthorityExpiry | None = None
     if database:
         schema = await current_version()
         local = await AuthorityService.local_status()
         authority = local.value if local is not None else "none"
+        ca = await AuthorityService.expiry()
+        if ca is not None:
+            expiry = AuthorityExpiry(not_after=ca.not_after, days_left=ca.days_left, state=ca.state)
+            message = ca.message()
+            if message is not None:
+                (warnings if ca.state == "expired" else notices).append(message)
 
     age: float | None = None
     listeners: list[str] = []
@@ -213,6 +229,7 @@ async def health(request: Request, response: Response) -> Health:
         response.status_code = 503
     else:
         status = "degraded" if warnings else "ok"
+    warnings = [*warnings, *notices]
     return Health(
         status=status,
         version=__version__,
@@ -220,6 +237,7 @@ async def health(request: Request, response: Response) -> Health:
         schema_version=schema,
         heartbeat_age_seconds=round(age, 1) if age is not None else None,
         authority=authority,
+        authority_expiry=expiry,
         listeners=listeners,
         https=https,
         https_certificate=certificate,

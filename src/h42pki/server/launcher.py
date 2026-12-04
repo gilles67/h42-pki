@@ -50,6 +50,7 @@ from h42pki.services.tls_service import TlsMaterial, TlsServiceManager
 from h42pki.tasks.maintenance import (
     acme_task,
     backup_task,
+    ca_expiry_task,
     cleanup_task,
     crl_task,
     expiry_task,
@@ -157,6 +158,7 @@ class Launcher:
                 rate_limit_task(app.state.rate_limiter),
                 backup_task(settings.database_url),
                 cleanup_task(),
+                ca_expiry_task(),
             ]
         )
         self.status.tasks = {task.name: task.state for task in self._tasks}

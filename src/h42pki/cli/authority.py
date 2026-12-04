@@ -1,6 +1,7 @@
 """`h42pki authority …`: the local certificate authority."""
 
 import sys
+from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
 from typing import Annotated
@@ -56,10 +57,18 @@ def _describe(authority: Authority, certificate: Certificate) -> list[tuple[str,
         ("SHA-256", certificate.sha256_fingerprint),
         ("Not before", certificate.not_before.isoformat()),
         ("Not after", certificate.not_after.isoformat()),
+        ("Expires", _expires(certificate)),
         ("Path length", path_length),
         ("Public base URL", authority.public_base_url or "-"),
         *_revocation_rows(authority),
     ]
+
+
+def _expires(certificate: Certificate) -> str:
+    left = certificate.not_after - datetime.now(UTC)
+    if left.total_seconds() <= 0:
+        return "EXPIRED: nothing can be issued any more"
+    return f"in {left.days} days"
 
 
 def _enabled(value: bool) -> str:
@@ -388,10 +397,17 @@ def status() -> None:
             return _describe_pending(pending) if pending is not None else None
         return _describe(authority, await service.certificate_of(authority))
 
+    async def warning(settings: Settings) -> str | None:
+        expiry = await AuthorityService.expiry()
+        return expiry.message() if expiry is not None else None
+
     rows = run(operation)
     if rows is None:
         fail("no local certificate authority: run `h42pki authority init` first")
     _print(rows)
+    message = run(warning)
+    if message is not None:
+        typer.secho(f"warning: {message}", err=True, fg=typer.colors.YELLOW)
 
 
 @app.command()
