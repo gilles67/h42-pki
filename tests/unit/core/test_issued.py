@@ -286,6 +286,23 @@ def test_common_name_may_repeat_an_ip_san(root: Root, key_for: KeyFor) -> None:
 # --- SAN policy ------------------------------------------------------------------------------
 
 
+def test_regression_B59_dns_names_in_lower_case(root: Root, key_for: KeyFor) -> None:
+    """DNS SANs are written in lower case; IP SANs and the CN are kept as the CSR has them."""
+    cert = _issue(
+        root,
+        "tls_server",
+        key_for(KeyAlgorithm.EC_P256),
+        name(CN="WWW.Example.TEST"),
+        sans=["dns:WWW.Example.TEST", "dns:api.example.test", "ip:2001:DB8::1"],
+    ).certificate
+
+    san = _ext(cert, x509.SubjectAlternativeName).value
+    assert san.get_values_for_type(x509.DNSName) == ["www.example.test", "api.example.test"]
+    assert [str(ip) for ip in san.get_values_for_type(x509.IPAddress)] == ["2001:db8::1"]
+    cn = cert.subject.get_attributes_for_oid(x509.NameOID.COMMON_NAME)[0].value
+    assert cn == "WWW.Example.TEST"
+
+
 def test_san_type_not_allowed(root: Root, key_for: KeyFor) -> None:
     with pytest.raises(InvalidSan, match="email not allowed by profile tls_server"):
         _issue(

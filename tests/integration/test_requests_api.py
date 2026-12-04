@@ -289,3 +289,25 @@ async def test_builtin_profiles_realigned_at_restart(settings: Settings, tmp_pat
         profile = await Profile.get(name="tls_server")
 
     assert (profile.validity_days, profile.max_validity_days) == (47, 100)
+
+
+async def test_regression_B59_api_names_in_lower_case(
+    client: AsyncClient, make_root: RootFactory, key_for: KeyFor
+) -> None:
+    await make_root()
+    csr = csr_pem(
+        make_csr(
+            key_for(KeyAlgorithm.EC_P256),
+            name(CN="Mixed.Example.TEST"),
+            sans=["dns:Mixed.Example.TEST", "ip:192.0.2.7"],
+        )
+    )
+
+    response = await _submit(client, csr, "tls_server")
+
+    certificate = await Certificate.get(id=response.json()["certificate_id"])
+    leaf = x509.load_der_x509_certificate(certificate.der)
+    names = leaf.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
+    assert names.get_values_for_type(x509.DNSName) == ["mixed.example.test"]
+    assert [str(ip) for ip in names.get_values_for_type(x509.IPAddress)] == ["192.0.2.7"]
+    assert "CN=Mixed.Example.TEST" in certificate.subject_dn

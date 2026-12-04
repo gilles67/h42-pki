@@ -770,3 +770,21 @@ async def test_admin_accounts(acme_client: AcmeClient, client: AsyncClient, app:
     assert missing.status_code == 404
     entry = await AuditLog.filter(action="acme.account.deactivate").first()
     assert entry is not None and entry.actor == TEST_ACTOR
+
+
+async def test_regression_B59_csr_names_in_lower_case(
+    acme_client: AcmeClient, app: FastAPI
+) -> None:
+    """An order for a.example.test finalized with A.Example.TEST gives a lower-case SAN."""
+    created = await acme_client.order("a.example.test")
+    await validate_all(acme_client, app, created.json())
+    key = ec.generate_private_key(ec.SECP256R1())
+
+    response = await acme_client.post(
+        created.json()["finalize"], {"csr": b64url(csr_der(key, ["A.Example.TEST"]))}
+    )
+    pem = await acme_client.get(response.json()["certificate"])
+
+    [leaf] = x509.load_pem_x509_certificates(pem.content)
+    names = leaf.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
+    assert names.get_values_for_type(x509.DNSName) == ["a.example.test"]

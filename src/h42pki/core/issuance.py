@@ -1,7 +1,7 @@
 """Certificate construction: the root CA certificate and certificates issued by a CA."""
 
 import ipaddress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import assert_never
 
@@ -201,6 +201,16 @@ def _extensions(
     return extensions
 
 
+def normalized_sans(sans: tuple[SanEntry, ...]) -> tuple[SanEntry, ...]:
+    """DNS names in lower case (B59): DNS is case-insensitive, ACME compares in lower case.
+
+    IP addresses, e-mail addresses and URIs are kept as they are; so is the subject (CN).
+    """
+    return tuple(
+        replace(san, value=san.value.lower()) if san.type == "dns" else san for san in sans
+    )
+
+
 def plan_issuance(
     parsed: ParsedCsr,
     spec: ProfileSpec,
@@ -223,7 +233,7 @@ def plan_issuance(
     not_before, not_after, truncated = _validity(spec, issuer_cert, validity_days, now)
     return IssuancePlan(
         subject=parsed.subject.x509_name(),
-        sans=parsed.sans,
+        sans=normalized_sans(parsed.sans),
         extensions=_extensions(parsed, spec, issuer_basic),
         not_before=not_before,
         not_after=not_after,
