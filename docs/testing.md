@@ -165,6 +165,18 @@ certificat client en TLS). Le certificat client d'un proxy de confiance se simul
   protocole (EST, SCEP, ACME, fédération, approbation → `409`).
 - Interop : `deploy/data-test.sh`, autonome (ports libres, son propre volume), lancé par `test_compose.py`.
 
+## 4 septies. Finitions (lot 7c)
+
+- `test_truncation.py` : certificat ramené à la fin de l'AC et minimum `issuance.min_validity_hours`, sur chaque
+  canal (API, fédération, EST, SCEP, ACME) ; unitaires dans `tests/unit/core/test_issued.py`, fenêtre ARI d'un
+  certificat tronqué dans `test_acme_ari.py`.
+- `test_ca_expiry.py`, `tests/unit/core/test_validity.py` : alerte d'expiration (`/health`, `healthcheck`,
+  `authority status`, journaux), statut `degraded` une fois expiré (`time-machine`).
+- Non-régression : B49 (`test_federation_api.py`), B59 (cœur, API, ACME), B61 (`test_acme_6b.py`, migration `0002`
+  sur une base en `0001` dans `test_migrations.py`), B64, B69, B70.
+- `tests/unit/test_release_check.py` : tag, version et `CHANGELOG` (`scripts/release_check.py`).
+- CI (ADR-0024) : `make check` (Python 3.13 et 3.14), `make audit` (pip-audit), image amd64 et `make scan` (Trivy).
+
 ## 5. Interopérabilité (`-m interop`)
 
 Outils de l'hôte (`openssl`, `curl`, `bash`) et moteur de conteneurs (Podman par défaut, ADR-0016) ; pas de conteneur
@@ -177,7 +189,13 @@ Outils de l'hôte (`openssl`, `curl`, `bash`) et moteur de conteneurs (Podman pa
   `deploy/compose.yaml`, toutes avec `--crl --ocsp`), `deploy/est-test.sh` (avec `estclient` si `ESTCLIENT` est
   défini), `deploy/scep-test.sh` (`sscep` construit depuis ses sources par `deploy/sscep/Containerfile`),
   `deploy/acme-test.sh` (lego, certbot, pebble-challtestsrv en conteneurs) puis `deploy/revocation-test.sh` ;
-  `deploy/data-test.sh` à part, sur son propre conteneur (sauvegarde, restauration, changement de passphrase).
+  `deploy/data-test.sh` à part, sur son propre conteneur (sauvegarde, restauration, changement de passphrase) ;
+  `deploy/hierarchy-test.sh` à part, sur son propre projet compose (lot 7c : fédération sur trois niveaux, troncature
+  d'un `sub_ca` et des feuilles, API et ACME, `openssl verify -crl_check_all`, OCSP à chaque niveau, révocation de
+  l'AC émettrice).
+- **Tous les scénarios** : `deploy/all-tests.sh` (`make scenarios`), l'un après l'autre dans une même session, chacun
+  avec ses ports libres (B63) et des conteneurs en lecture seule (`--read-only --tmpfs /tmp`, ADR-0024). C'est ce que
+  lance le workflow de release, sur chaque tag.
 - Client ACME des tests d'intégration : `tests/acme_client.py` et `tests/acme_jws.py` (sur `cryptography`) ; le
   validateur réseau est remplacé par `app.state.acme_validation.checker` ; http-01 et dns-01 réels sont testés contre
   un serveur HTTP et un serveur DNS locaux.

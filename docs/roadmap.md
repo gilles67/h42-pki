@@ -263,7 +263,7 @@ automatique à 47 jours en 2029.
 > la main** dans une version ultérieure (`core/profiles.py`, `max_validity_days = 47`, puis tests et documentation) :
 > rien n'est automatisé.
 
-## Phase 7 — Préparation de la première release
+## Phase 7 — Préparation de la première release ✅ (2026-12-04)
 
 Objectif : une version déployable avec des données à conserver. Trois lots, dans l'ordre.
 
@@ -303,18 +303,35 @@ Objectif : une version déployable avec des données à conserver. Trois lots, d
 - Fait : ADR-0023, `docs/runbook.md`, `docs/migrations.md`, `deploy/data-test.sh` ; B22 fermé, B27 mis à jour ;
   nouveaux bogues relevés : B65, B66 (corrigé), B67, B68.
 
-### Lot 7c — Finitions
+### Lot 7c — Finitions ✅ (2026-12-04)
 
-- Bogues B49, B59, B61, B62, B63 (B64 à décider).
-- Alerte d'expiration du certificat de l'AC.
-- Test de bout en bout d'une hiérarchie à trois niveaux.
-- Image non-root vérifiée et `pip-audit` en CI.
-- SemVer, `CHANGELOG.md`, stabilité de `/api/v1`, publication.
+- **Bogues** :
+  - B49 : une clé = une AC, y compris pour une AC fille ;
+  - B59 : SAN DNS en minuscules ;
+  - B61 : une seule commande ACME active par certificat remplacé, contrainte d'unicité, migration `0002` ;
+  - B62 : durées du README ;
+  - B63 : ports libres pour chaque scénario ;
+  - B64 : rétablissement d'une limite de débit ;
+  - trouvés pendant le lot : B69 (noms de sauvegarde trop longs pour l'audit) et B70 (EAB `kid` commençant par
+    `-`).
+- **Expiration du certificat de l'AC** :
+  - troncature à la fin de l'AC, déjà en place, désormais signalée (API, audit, journaux) ;
+  - minimum `issuance.min_validity_hours` ;
+  - alerte `authority.expiry_warning_days` dans `/health`, `healthcheck`, `authority status` et les journaux ;
+  - runbook §12.
+- **Test de bout en bout d'une hiérarchie à trois niveaux** (`deploy/hierarchy-test.sh`) : fédération,
+  troncature, API et ACME, `-crl_check_all`, OCSP à chaque niveau, révocation de l'AC émettrice.
+- **Image** : lecture seule, labels OCI, ghcr.io, amd64 et arm64 (Podman + QEMU).
+- **CI** : `make check`, `pip-audit`, Trivy. **Workflow de release** sur tag `vX.Y.Z` : tous les scénarios Podman,
+  image des deux architectures, publication, release GitHub. Essai à blanc sur `ci/release-dry-run`.
+- **Dépendances** : à jour (Tortoise 1.1.9, cryptography 51). FastAPI reste en 0.136, sans l'extra `standard`.
+  Vérification des bogues externes faite (`docs/bugs/external/`).
+- **Documentation** : ADR-0024, `docs/release.md`, `docs/api-stability.md`, `CHANGELOG.md`, version 1.0.0.
 
-## Jalon « Première release »
+## Jalon « Première release » — prêt, en attente du tag
 
-Atteint à la fin de la phase 7 (lots 7a, 7b et 7c) : on peut alors taguer une version déployable avec des données à
-conserver.
+Les lots 7a, 7b et 7c sont terminés et la version 1.0.0 est dans `pyproject.toml`. Le mainteneur pose le tag
+`v1.0.0` en suivant `docs/release.md`, après avoir daté la section du `CHANGELOG`.
 
 ## Évolutions futures
 
@@ -331,6 +348,13 @@ Non planifiées, sans ordre :
 - **Interface web** d'administration (décision ouverte n° 5).
 - **Rappel daté — 15 mars 2029** : `tls_server` à **47 jours au maximum** (CA/Browser Forum SC-081v3), à faire à la
   main (`core/profiles.py`, `max_validity_days = 47`, puis tests et documentation).
+- **SBOM** de l'image (Syft ou équivalent, CycloneDX ou SPDX) publié avec chaque release (ADR-0024).
+- **Signature de l'image** (cosign, signature sans clé avec l'OIDC de GitHub) et attestation de provenance.
+- **B40** : colonnes dérivées (`sans`, `ca_issuers_url`) écrites à l'émission, si la volumétrie de
+  `GET /api/v1/certificates` l'exige.
+- Construction arm64 sur un **runner arm64 natif** si la construction sous QEMU devient lente.
+- **B65** et **B27** : les signaler en amont (`docs/bugs/external/`), retirer les contournements une fois corrigés
+  (les tests de garde restent).
 
 ## Décisions ouvertes (à trancher par le mainteneur)
 

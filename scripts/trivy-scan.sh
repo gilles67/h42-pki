@@ -13,7 +13,8 @@ IMAGE="${1:?usage: scripts/trivy-scan.sh IMAGE}"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
-"$ENGINE" save --format docker-archive -o "$WORK/image.tar" "$IMAGE" 
+# A docker-archive: what Trivy reads as a tar file (not an oci-archive).
+"$ENGINE" save --format docker-archive -o "$WORK/image.tar" "$IMAGE"
 cp "$ROOT/.trivyignore" "$WORK/.trivyignore"
 chmod -R a+rX "$WORK"
 "$ENGINE" run --rm -v "$WORK:/work:ro,Z" -v h42pki-trivy-cache:/root/.cache "$TRIVY_IMAGE" \

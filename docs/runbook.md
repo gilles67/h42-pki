@@ -4,12 +4,12 @@ Procédures pour faire tourner une AC h42-pki dans un conteneur Podman (moteur d
 fonctionne de la même façon). Décisions : ADR-0023 (données), ADR-0022 (jetons), ADR-0011 (configuration).
 
 Conventions des exemples :
-- conteneur `pki-int`, volume `pki-int-data` monté sur `/data`, image `gilles67/h42-pki:VERSION` ;
+- conteneur `pki-int`, volume `pki-int-data` monté sur `/data`, image `ghcr.io/gilles67/h42-pki:VERSION` ;
 - passphrase dans le secret Podman `h42_pki_ca_passphrase` (lu dans `/run/secrets/h42_pki_ca_passphrase`) ;
 - `$RUN` désigne les options communes d'un conteneur ponctuel sur le même volume :
 
   ```bash
-  RUN="--rm -v pki-int-data:/data --secret h42_pki_ca_passphrase"
+  RUN="--rm --read-only --tmpfs /tmp -v pki-int-data:/data --secret h42_pki_ca_passphrase"
   ```
 
 **Deux choses font une AC** : le fichier `/data/h42pki.sqlite3` (clés chiffrées, certificats, réglages, audit) et la
@@ -23,9 +23,9 @@ podman secret create h42_pki_ca_passphrase passphrase.txt
 # Rangez passphrase.txt hors de la machine (coffre de mots de passe, papier au coffre), puis :
 shred -u passphrase.txt
 
-podman run -d --name pki-int --secret h42_pki_ca_passphrase \
+podman run -d --name pki-int --read-only --tmpfs /tmp --secret h42_pki_ca_passphrase \
   -e H42_PKI_SERVER_HOSTNAME=pki-int.home42.lan -e H42_PKI_SERVER_ALT_NAMES=pki-int \
-  -v pki-int-data:/data -p 127.0.0.1:8080:8080 -p 127.0.0.1:8443:8443 gilles67/h42-pki:VERSION
+  -v pki-int-data:/data -p 127.0.0.1:8080:8080 -p 127.0.0.1:8443:8443 ghcr.io/gilles67/h42-pki:VERSION
 podman exec pki-int h42pki authority init --name home42-root --common-name "Home42 Root CA" \
   --crl --ocsp --public-base-url http://pki-int.home42.lan:8080
 podman exec pki-int h42pki token create --name admin --role admin   # affiché une seule fois
@@ -40,10 +40,10 @@ podman exec pki-int h42pki token create --name admin --role admin   # affiché u
 
 ```bash
 podman exec pki-int h42pki backup                # facultatif : le serveur en fait une de toute façon
-podman pull gilles67/h42-pki:NOUVELLE
-podman run $RUN gilles67/h42-pki:NOUVELLE h42pki db status   # ce qui va être appliqué (rien ne change)
+podman pull ghcr.io/gilles67/h42-pki:NOUVELLE
+podman run $RUN ghcr.io/gilles67/h42-pki:NOUVELLE h42pki db status   # ce qui va être appliqué (rien ne change)
 podman stop pki-int && podman rm pki-int
-podman run -d --name pki-int … gilles67/h42-pki:NOUVELLE      # mêmes options qu'à l'installation
+podman run -d --name pki-int … ghcr.io/gilles67/h42-pki:NOUVELLE      # mêmes options qu'à l'installation
 podman logs pki-int | grep -i migrat
 ```
 
@@ -79,7 +79,7 @@ podman exec pki-int h42pki backup verify /data/backups/h42pki-….sqlite3
   ```bash
   podman cp pki-int:/data/backups/h42pki-….sqlite3 ./      # conteneur en marche
   # ou, conteneur arrêté :
-  podman run --rm -v pki-int-data:/data:ro -v "$PWD:/out" gilles67/h42-pki:VERSION \
+  podman run --rm -v pki-int-data:/data:ro -v "$PWD:/out" ghcr.io/gilles67/h42-pki:VERSION \
     sh -c 'cp /data/backups/h42pki-*.sqlite3 /out/'
   ```
 
@@ -96,7 +96,7 @@ même depuis un autre conteneur sur le même volume.
 
 ```bash
 podman stop pki-int
-podman run $RUN gilles67/h42-pki:VERSION h42pki restore /data/backups/h42pki-….sqlite3
+podman run $RUN ghcr.io/gilles67/h42-pki:VERSION h42pki restore /data/backups/h42pki-….sqlite3
 podman start pki-int
 ```
 
@@ -129,9 +129,9 @@ saisie (deux fois, sans écho).
 ```bash
 openssl rand -base64 33 | tr -d '\n' > new-passphrase.txt
 podman stop pki-int
-podman run $RUN -v "$PWD/new-passphrase.txt:/run/new-passphrase:ro" gilles67/h42-pki:VERSION \
+podman run $RUN -v "$PWD/new-passphrase.txt:/run/new-passphrase:ro" ghcr.io/gilles67/h42-pki:VERSION \
   h42pki passphrase change --new-passphrase-file /run/new-passphrase
-#   ou, interactif : podman run -it $RUN gilles67/h42-pki:VERSION h42pki passphrase change
+#   ou, interactif : podman run -it $RUN ghcr.io/gilles67/h42-pki:VERSION h42pki passphrase change
 podman secret rm h42_pki_ca_passphrase
 podman secret create h42_pki_ca_passphrase new-passphrase.txt
 podman rm pki-int && podman run -d --name pki-int …     # le secret est lu à la création du conteneur
@@ -230,8 +230,8 @@ conteneur `unhealthy`.
 2. Restaurez la dernière sauvegarde saine, en la vérifiant d'abord (§3, `backup verify`) :
 
    ```bash
-   podman run $RUN gilles67/h42-pki:VERSION h42pki backup verify /data/backups/auto-….sqlite3
-   podman run $RUN gilles67/h42-pki:VERSION h42pki restore /data/backups/auto-….sqlite3
+   podman run $RUN ghcr.io/gilles67/h42-pki:VERSION h42pki backup verify /data/backups/auto-….sqlite3
+   podman run $RUN ghcr.io/gilles67/h42-pki:VERSION h42pki restore /data/backups/auto-….sqlite3
    ```
 
    La base endommagée est copiée telle quelle dans `pre-restore-…`, avec ses `-wal` / `-shm`.
@@ -252,3 +252,38 @@ La tâche quotidienne `cleanup` (ou `h42pki maintenance run`, à la demande) :
 
 Chaque passage laisse un résumé `maintenance.cleanup` dans l'audit. Avant de limiter l'audit, sortez-le si vous devez
 le conserver plus longtemps (une sauvegarde le contient).
+
+## 12. Expiration du certificat de l'AC
+
+En v1, une AC ne renouvelle pas son propre certificat : il n'y a pas de rollover de clé d'AC, qui est dans les
+évolutions futures. À l'approche de la fin, on **remplace l'AC**.
+
+### Ce que fait h42-pki
+
+| Moment | Comportement |
+|---|---|
+| Plus de `authority.expiry_warning_days` (180) jours | rien |
+| Moins de 180 jours | avertissement dans `GET /health` (`warnings`, `authority_expiry`), `h42pki healthcheck`, `h42pki authority status`, et une ligne par jour dans les journaux ; le statut reste `ok` |
+| Tout le temps | un certificat émis se termine au plus tard avec celui de l'AC (`validity_truncated: true` dans la réponse de l'API, dates demandée et obtenue dans l'audit) |
+| Moins de `issuance.min_validity_hours` (24 h) | plus aucune émission : `503`, ou l'équivalent du protocole |
+| Certificat expiré | `/health` passe `degraded`, toute émission est refusée ; CRL et OCSP restent servis |
+
+Le seuil d'alerte se règle à chaud (`h42pki config set authority.expiry_warning_days 365`).
+
+### Que faire (6 mois avant, au plus tard)
+
+1. **Une AC fille** (intermédiaire ou émettrice) :
+   - sur la mère, une **nouvelle invitation** (`h42pki federation invite …`) ;
+   - un **nouveau conteneur**, avec un nouveau volume et une nouvelle passphrase, qui s'inscrit avec elle
+     (`authority init --parent-url …`) ; un nouveau nom d'AC, par exemple `issuing-2027` ;
+   - le certificat d'une fille ne peut pas durer plus longtemps que sa mère : vérifier d'abord la mère.
+2. **Une racine** : créer la nouvelle racine bien avant la fin de l'ancienne. Diffuser son certificat dans les
+   magasins de confiance de tous les clients, puis recréer sous elle les AC intermédiaires et émettrices.
+3. **Migrer les clients** vers la nouvelle AC, avant la fin de l'ancienne :
+   - EST : `simpleenroll` auprès de la nouvelle AC (un nouveau compte), puis `simplereenroll` ;
+   - SCEP : un nouveau challenge sur la nouvelle AC, puis un nouvel enrôlement ;
+   - ACME : changer l'URL du répertoire du client. Chaque certificat obtenu auprès de l'ancienne se termine avec
+     elle, et ARI propose son renouvellement dans la fenêtre calculée sur cette durée réelle ;
+   - API : resoumettre les demandes à la nouvelle AC.
+4. **Retirer l'ancienne AC** une fois ses derniers certificats expirés : la garder en service tant que ses CRL et
+   son OCSP sont consultés, puis l'arrêter. Garder une sauvegarde et sa passphrase pour l'audit.

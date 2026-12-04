@@ -503,6 +503,9 @@ Mise en œuvre :
 
 ## 6. Surface HTTP
 
+> **Stabilité (ADR-0024)** : en 1.x, `/api/v1`, la fédération, les protocoles et `/health` ne reçoivent que des
+> ajouts ; une rupture impose `/api/v2` et une version majeure. Règles et dépréciation : `docs/api-stability.md`.
+
 Deux listeners, servis par le lanceur (ADR-0012) : **HTTP** (`H42_PKI_HTTP_PORT`, 8080 par défaut) et **HTTPS**
 (`H42_PKI_HTTPS_PORT`, 8443 par défaut), chacun désactivable. L'application choisit les routes selon le listener :
 les routes publiques sont servies sur les deux, tout le reste **uniquement en HTTPS**.
@@ -687,6 +690,8 @@ pour ne pas interroger la base à chaque requête HTTP (ADR-0021). Chaque régla
 | `acme.order_retention_days` | 30 (1 à 3650) : commandes sans certificat supprimées N jours après leur expiration | hot | 7b |
 | `enrollment.credential_retention_days` | 90 (1 à 3650) : challenges SCEP et EAB expirés, épuisés ou désactivés supprimés | hot | 7b |
 | `audit.retention_days` | `null` (illimité ; sinon 1 à 36500 jours) | hot | 7b |
+| `issuance.min_validity_hours` | 24 (1 à 8760) : sous ce temps restant sur le certificat de l'AC, plus aucune émission (503) ; au-dessus, un certificat se termine au plus tard avec l'AC (`validity_truncated`) | hot | 7c |
+| `authority.expiry_warning_days` | 180 (1 à 3650) : avertissement dans `/health`, `healthcheck`, `authority status` et les journaux ; le statut reste `ok` jusqu'à l'expiration | hot | 7c |
 
 Les ancres des certificats clients EST sont celles de `server.client_trust_anchors` (plus les AC locales) : il n'y a
 pas de réglage `est.client_trust_anchors`.
@@ -776,6 +781,13 @@ Docker reste compatible (ADR-0016).
 - **Image** : `python:3.13-slim` (ADR-0014), installation via `uv`, utilisateur non-root, un seul volume `/data`
   (la base, qui contient aussi la configuration). OpenSC/pcscd seulement dans une variante `-pkcs11` de l'image
   (évolutions futures).
+- **Publication** (ADR-0024) : `ghcr.io/gilles67/h42-pki`, amd64 et arm64, tags `X.Y.Z`, `X.Y`, `X` et `latest`,
+  labels OCI ; publiée par le workflow de release sur un tag `vX.Y.Z` posé à la main (`docs/release.md`), après
+  tous les scénarios, `pip-audit` et Trivy.
+- **Lecture seule** : le système de fichiers racine est monté en lecture seule (`--read-only --tmpfs /tmp`,
+  `read_only: true` dans `compose.yaml`). Seuls `/data` (base, sauvegardes, verrou) et un tmpfs `/tmp` (battement,
+  fichiers transitoires de la clé TLS) sont écrits ; le bytecode est compilé à la construction. Tous les scénarios
+  de `deploy/` tournent ainsi.
 - **Processus** : `h42pki serve`, le lanceur maison (ADR-0012), un seul processus. Il démarre le listener HTTP,
   puis le listener HTTPS dès que l'AC a son certificat `service_tls`, et les tâches planifiées. Granian n'est plus
   utilisé.
@@ -794,7 +806,9 @@ Docker reste compatible (ADR-0016).
   `--ocsp`** : une AC avec révocation refuse ce mode (`h42pki serve` sort avec le code 2, ADR-0017).
 - **Santé** : `HEALTHCHECK` de l'image (format docker) par `h42pki healthcheck` (indépendant des ports : la base répond et le battement
   du lanceur a moins de 60 s) ; `GET /health` sur chaque listener actif pour la supervision et la future interface
-  web. Le battement est un petit fichier du dossier temporaire (`h42pki-<empreinte de l'URL de la base>.heartbeat`),
+  web. Depuis le lot 7c, l'expiration du certificat de l'AC (`authority_expiry`) y est signalée : avertissement
+  sous `authority.expiry_warning_days` sans dégrader le statut, statut `degraded` une fois le certificat expiré
+  (runbook §12). Le battement est un petit fichier du dossier temporaire (`h42pki-<empreinte de l'URL de la base>.heartbeat`),
   écrit toutes les 10 s et supprimé à l'arrêt : pas d'écriture en base toutes les 10 s, et `podman exec … h42pki
   healthcheck` retrouve le même fichier parce qu'il lit les mêmes variables.
 - **Arrêt** : SIGTERM / SIGINT arrêtent proprement les deux listeners (chaque connexion ouverte a 5 s pour se
@@ -804,10 +818,10 @@ Docker reste compatible (ADR-0016).
 - **Exemple** :
   ```bash
   podman secret create h42_pki_ca_passphrase ./passphrase.txt
-  podman run -d --name pki-int --secret h42_pki_ca_passphrase \
+  podman run -d --name pki-int --read-only --tmpfs /tmp --secret h42_pki_ca_passphrase \
     -e H42_PKI_SERVER_HOSTNAME=pki-int.home42.lan \
     -e H42_PKI_SERVER_ALT_NAMES=pki-int \
-    -v pki-int-data:/data -p 127.0.0.1:8080:8080 -p 127.0.0.1:8443:8443 gilles67/h42-pki
+    -v pki-int-data:/data -p 127.0.0.1:8080:8080 -p 127.0.0.1:8443:8443 ghcr.io/gilles67/h42-pki
   ```
 - **`deploy/compose.yaml`** (phase 2, avec `bootstrap.sh`, `podman-compose` par défaut) : racine + intermédiaire + émettrice, chacune avec le nom de son service
   dans `H42_PKI_SERVER_ALT_NAMES` pour que les conteneurs se joignent en HTTPS. Plus de reverse-proxy obligatoire ;

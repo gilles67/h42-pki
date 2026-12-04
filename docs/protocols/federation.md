@@ -51,7 +51,7 @@ sequenceDiagram
 | GET | `/invitations` · `/invitations/{id}` | jeton d'admin, rôle `read` | sans jeton d'invitation ; `status` `active\|used\|revoked\|expired` (calculé) |
 | DELETE | `/invitations/{id}` | jeton d'admin, rôle `admin` | 200, invitation révoquée ; 409 si utilisée ou déjà révoquée |
 | POST | `/enroll` `{csr_pem, name, public_base_url?}` | jeton d'invitation | 201 `issued`, 202 `pending` + `Retry-After`, 200 si rejouée après un refus ; 401, 409 (nom pris), 422, 503 |
-| GET | `/enroll/{enrollment_id}` | jeton d'invitation | 200 `{status, enrollment_id, certificate_pem, chain_pem, reason}` ; 401 |
+| GET | `/enroll/{enrollment_id}` | jeton d'invitation | 200 `{status, enrollment_id, certificate_pem, chain_pem, reason, validity_truncated}` ; 401 |
 | GET | `/children` | jeton d'admin, rôle `read` | AC filles |
 | POST | `/children/{name}/revoke` `{reason}` | jeton d'admin, rôle `admin` | 200 ; 404, 409 si déjà révoquée |
 
@@ -61,6 +61,9 @@ comme un échec d'authentification de l'adresse du client : au-delà de `server.
 (ADR-0021).
 
 `status` d'une inscription : `pending`, `issued`, `rejected`, `failed` (émission impossible après approbation).
+`validity_truncated` (lot 7c) : le certificat de la fille se termine avec celui de la mère, plus tôt que demandé ;
+sous `issuance.min_validity_hours` de durée restante sur la mère, l'inscription est refusée (`503`). Une même clé ne
+sert qu'à une AC : un CSR dont la clé est déjà celle d'une AC reçoit `409` (B49).
 Une demande restée sans décision `issuance.pending_expiry_days` jours devient `expired` sur la mère (ADR-0023) ; la
 fille la reçoit comme `rejected`, avec le motif `expired: no decision within N days`.
 Les décisions passent par `/api/v1/requests/{id}/approve|reject` ; une demande expose `invitation_id` et `child_name`.

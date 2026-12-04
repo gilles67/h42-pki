@@ -4,6 +4,10 @@
 
 <h1 align="center">h42-pki</h1>
 
+<p align="center">
+  <a href="https://github.com/gilles67/h42-pki/actions/workflows/ci.yml"><img src="https://github.com/gilles67/h42-pki/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
+</p>
+
 **Home42 PKI**: a containerised certificate authority server written in Python.
 
 Each container runs **one certificate authority (CA), i.e. one level of a PKI hierarchy**. Several identical
@@ -27,12 +31,36 @@ built-in launcher runs two Uvicorn listeners in one process ([ADR-0012](docs/adr
 the CA issues and renews the certificate of its own HTTPS server
 ([ADR-0013](docs/adr/0013-certificat-serveur-integre.md)).
 
-> [!WARNING]
-> **Early development, not for production use.**
-> The database schema can change without migrations
-> ([ADR-0007](docs/adr/0007-pas-de-migration-avant-release.md)): do not store a real CA in it.
-> The admin API requires a bearer token with a role
+> [!NOTE]
+> **Version 1.0.0** ([CHANGELOG](CHANGELOG.md)). The 1.x series keeps `/api/v1`, the data (migrated at start-up)
+> and the documented settings stable ([ADR-0024](docs/adr/0024-versionnement-et-publication.md),
+> [`docs/api-stability.md`](docs/api-stability.md)). The admin API requires a bearer token with a role
 > ([ADR-0022](docs/adr/0022-authentification-api-admin.md)); an internal network and HTTPS remain recommended.
+> Operations (install, upgrade, backup, restore, passphrase, incidents): [`docs/runbook.md`](docs/runbook.md),
+> in French.
+
+## Install (container)
+
+The image is published on `ghcr.io/gilles67/h42-pki` for **amd64 and arm64**, tags `X.Y.Z`, `X.Y`, `X` and
+`latest`. It runs as a non-root user with a **read-only root file system**: only the `/data` volume (the database,
+which holds the configuration too) and a tmpfs `/tmp` are written.
+
+```bash
+openssl rand -base64 33 | tr -d '\n' > passphrase.txt   # keep a copy OUTSIDE the machine: no passphrase, no CA
+podman secret create h42_pki_ca_passphrase passphrase.txt
+podman run -d --name h42pki --read-only --tmpfs /tmp \
+  --secret h42_pki_ca_passphrase \
+  -e H42_PKI_SERVER_HOSTNAME=pki.home42.lan -e H42_PKI_SERVER_ALT_NAMES=localhost,127.0.0.1 \
+  -v h42pki-data:/data -p 127.0.0.1:8080:8080 -p 127.0.0.1:8443:8443 \
+  ghcr.io/gilles67/h42-pki:1
+podman exec h42pki h42pki authority init --name home42-root --common-name "Home42 Root CA"
+podman exec h42pki h42pki authority export > root.pem
+podman exec h42pki h42pki token create --name me --role admin > token.txt   # the first admin token, shown once
+curl --cacert root.pem https://localhost:8443/health
+```
+
+Upgrade with a new image on the same volume: the database is migrated at start-up after an automatic backup
+([`docs/runbook.md`](docs/runbook.md) §2). Releases follow [`docs/release.md`](docs/release.md).
 
 ## Quick start
 
@@ -92,8 +120,8 @@ openssl verify -CAfile root.pem leaf.pem
 > On Windows, `curl` (Schannel) refuses certificates that carry no revocation information: create the CA with
 > `--crl` or `--ocsp` and a public base URL (see [Revocation](#revocation)), or add `--ssl-no-revoke`.
 
-Profiles decide what a certificate contains (`uv run h42pki profile list`): `tls_server` certificates last 90 days
-(200 at most). A profile can be disabled on a CA (`h42pki profile disable device`). Certificates are listed with
+Profiles decide what a certificate contains (`uv run h42pki profile list`): `tls_server` certificates last 47 days
+(100 at most, CA/Browser Forum SC-081v3). A profile can be disabled on a CA (`h42pki profile disable device`). Certificates are listed with
 `uv run h42pki certificate list` or `GET /api/v1/certificates`.
 
 With a public base URL (`--public-base-url` at `authority init`, or `h42pki authority update`), the CA certificate is
@@ -155,15 +183,16 @@ once; its encrypted copy can be deleted with `h42pki certificate delete-key ID`.
 ### Container (Podman)
 
 Podman (rootless) is the reference container engine; Docker works the same way (`docker` instead of `podman`).
+To build the image from the sources instead of pulling it from ghcr.io (see [Install](#install-container)):
 
 ```bash
-make image                       # podman build --format docker (keeps the HEALTHCHECK)
-podman run -d --name h42pki \
+make image                       # podman build --format docker (keeps the HEALTHCHECK), OCI labels
+podman run -d --name h42pki --read-only --tmpfs /tmp \
   -e H42_PKI_CA_PASSPHRASE='change-me' \
   -e H42_PKI_SERVER_HOSTNAME=pki.home42.lan \
   -e H42_PKI_SERVER_ALT_NAMES=localhost,127.0.0.1 \
   -v h42pki-data:/data -p 127.0.0.1:8080:8080 -p 127.0.0.1:8443:8443 \
-  gilles67/h42-pki:latest
+  ghcr.io/gilles67/h42-pki:1.0.0
 podman exec h42pki h42pki authority init --name home42-root --common-name "Home42 Root CA"
 podman exec h42pki h42pki authority export > root.pem
 curl --cacert root.pem https://localhost:8443/health
@@ -298,6 +327,8 @@ uv run h42pki config unset server.tls_min_version
 | `make typecheck` | mypy |
 | `make test` | pytest (interop tests excluded) |
 | `make check` | lint + typecheck + test |
+| `make audit` / `make scan` | pip-audit of the locked dependencies / Trivy scan of the local image |
+| `make scenarios` | every container scenario of `deploy/`, read-only, one after the other |
 | `make run` | dev server with auto-reload (`h42pki serve --reload`) |
 | `uv run python -m tortoise -c h42pki.db.TORTOISE_ORM makemigrations` | new migration after a model change ([`docs/migrations.md`](docs/migrations.md)) |
 
@@ -315,9 +346,10 @@ CI (GitHub Actions) runs lint and type checking on Python 3.13, tests on Python 
 | 4 | EST enrolment (RFC 7030): accounts, simpleenroll, simplereenroll, csrattrs, serverkeygen; disabled by default | ✅ done |
 | 5 | SCEP enrolment (RFC 8894): dedicated RA, generated challenges, polling, renewal; disabled by default | ✅ done |
 | 6 | ACME (RFC 8555): accounts, orders, http-01, dns-01 and wildcards, IP addresses, revocation, keyChange, external account binding, renewal information (RFC 9773); disabled by default | ✅ done |
-| 7 | First release: rate limits and admin API tokens (7a ✅), migrations, backups, restore, passphrase change and cleanup (7b ✅), finishing touches (7c) | ⏳ |
+| 7 | First release: rate limits and admin API tokens (7a), migrations, backups, restore, passphrase change and cleanup (7b), CA expiry, end-to-end hierarchy test, read-only multi-arch image, CI and release workflow (7c) | ✅ done |
 
-Later: PKCS#11 (smart card / HSM), PostgreSQL, metrics, CA key rollover.
+**1.0.0** is ready and waits for its tag. Later: PKCS#11 (smart card / HSM), PostgreSQL, metrics, CA key rollover,
+SBOM and signed images.
 
 Details: [`docs/roadmap.md`](docs/roadmap.md).
 
@@ -329,6 +361,8 @@ The design documentation is in French, in [`docs/`](docs/):
 - [`protocols/`](docs/protocols/): federation, CRL, OCSP, EST, SCEP, ACME
 - [`adr/`](docs/adr/): architecture decision records
 - [`runbook.md`](docs/runbook.md): operations (install, upgrade, backup, restore, passphrase, incidents)
+- [`release.md`](docs/release.md): release checklist; [`api-stability.md`](docs/api-stability.md): what 1.x keeps
+- [`bugs/external/`](docs/bugs/external/): bugs found in dependencies (in English), checked again before releases
 - [`migrations.md`](docs/migrations.md): writing a database migration (contributors)
 - [`testing.md`](docs/testing.md), [`etat-des-lieux.md`](docs/etat-des-lieux.md) (review of the existing code)
 - [`spikes/`](docs/spikes/): experiment reports (built-in HTTP/HTTPS launcher and client certificates)

@@ -25,5 +25,6 @@
 | [0021](0021-limitation-de-debit-et-limites-des-entrees.md) | Limitation de débit, limites des entrées et validations ACME sortantes | accepté |
 | [0022](0022-authentification-api-admin.md) | Authentification de l'API d'administration par jetons et rôles (remplace 0008) | accepté |
 | [0023](0023-migrations-et-cycle-de-vie-des-donnees.md) | Migrations, sauvegarde et restauration, passphrase, rétention (remplace 0007) | accepté |
+| [0024](0024-versionnement-et-publication.md) | Versionnement (SemVer, engagements 1.x) et publication (tag manuel, workflow, ghcr.io, amd64/arm64) | accepté |
 
 Nouvelle décision : copier `0000-template.md`, numéro suivant, mettre à jour ce tableau.

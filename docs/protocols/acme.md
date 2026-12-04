@@ -133,6 +133,11 @@ attend le `Retry-After` puis réessaie.
 - Émission via `IssuanceService.submit(channel="acme", force_manual=acme.manual_approval)`, demandeur
   `acme:<id du compte>` ; le profil fixe EKU et validité (`tls_server` : 47 jours, 100 au plus). `notBefore` /
   `notAfter` de `newOrder` : refusés (`malformed`).
+- Fin de l'AC (lot 7c) : le certificat se termine au plus tard avec celui de l'AC émettrice (ARI calcule sa fenêtre
+  sur cette durée réelle). Sous `issuance.min_validity_hours` restantes sur le certificat de l'AC, `finalize` met la
+  commande `invalid` et répond `serverInternal` (503) : la RFC 8555 n'a pas de type `rejectedOrder`.
+- `replaces` : une seule commande non `invalid` par certificat remplacé, garanti par la base (colonne unique
+  `AcmeOrder.replacing`, B61) ; la seconde reçoit `alreadyReplaced`.
 - Approbation (profil manuel ou `acme.manual_approval`) : commande `processing` + `Retry-After`
   (`acme.retry_after_seconds`, 60) ; `h42pki request approve` → `valid` ; `reject` → `invalid` avec le motif.
 - Téléchargement : `application/pem-certificate-chain`, feuille puis intermédiaires, sans la racine.

@@ -39,9 +39,13 @@ comptes, commandes, http-01, dns-01 et jokers, adresses IP, `finalize`, `revokeC
 ARI et `replaces` (lot 6b) ; phase 7, lot 7a (protection) : limitation de débit, limites des entrées, politique
 réseau des validations ACME, jetons et rôles de l'API d'administration ; lot 7b (données) : migrations Tortoise
 appliquées au démarrage après une sauvegarde, verrou du serveur, sauvegarde et restauration, changement de
-passphrase, rétention et nettoyage. Le code suit la structure en couches cible ; ce qui n'existe pas encore est marqué
-« à venir » au §3.
-**Prochaine étape : phase 7, lot 7c (finitions).** Rappel daté :
+passphrase, rétention et nettoyage ; lot 7c (finitions) : une clé = une AC, SAN DNS en minuscules, une commande
+ACME active par certificat remplacé (migration `0002`), fin des certificats ramenée à celle de l'AC avec un minimum,
+alerte d'expiration du certificat de l'AC, scénario de bout en bout à trois niveaux, image en lecture seule pour
+amd64 et arm64, CI (`pip-audit`, Trivy) et workflow de release. Le code suit la structure en couches cible ; ce qui
+n'existe pas encore est marqué « à venir » au §3.
+**Version 1.0.0 prête, en attente du tag** (le mainteneur suit `docs/release.md`) ; ensuite, les évolutions futures
+de `docs/roadmap.md`. Rappel daté :
 **15 mars 2029**, `tls_server` à 47 jours au maximum (SC-081v3), **à faire à la main** (`core/profiles.py`).
 
 **Décisions du 2026-11-22, en place depuis la phase 1.1** — à respecter :
@@ -117,6 +121,14 @@ passphrase, rétention et nettoyage. Le code suit la structure en couches cible 
   que liste `services/encrypted_fields.py` dans **une** transaction, vérifié avant le commit ; mauvaise passphrase au
   démarrage → code 2 ; tâche `cleanup` quotidienne (demandes `expired` après 30 jours, nonces, commandes ACME sans
   certificat, challenges et EAB usés, audit **illimité par défaut**).
+- **Versionnement et publication** (ADR-0024, 2026-12-04) : SemVer à partir de **1.0.0** ; en 1.x, `/api/v1`, les
+  données (migrées) et les réglages documentés sont stables (`docs/api-stability.md` : ajouts seulement, rupture =
+  `/api/v2` et version majeure) ; le mainteneur met à jour `CHANGELOG.md` et la version, puis **pose le tag
+  `vX.Y.Z` à la main** ; `.github/workflows/release.yml` vérifie, lance tous les scénarios, construit amd64 et arm64
+  (Podman + QEMU), scanne (Trivy), publie sur `ghcr.io/gilles67/h42-pki` (`X.Y.Z`, `X.Y`, `X`, `latest`) et crée la
+  release GitHub ; **Claude ne pose jamais de tag et ne publie rien**. Image en **lecture seule** (seuls `/data` et un
+  tmpfs `/tmp` sont écrits). `pip-audit` et Trivy en CI, exceptions justifiées dans `.pip-audit-ignore` et
+  `.trivyignore`. Pas de SBOM ni de signature en v1.
 - **Authentification de l'API d'administration** (ADR-0022, remplace ADR-0008) : jetons `h42adm_…` (SHA-256,
   montrés une fois, expiration facultative, révocables), **créés par la CLI seulement** (`h42pki token …`, aucune
   route de gestion), rôles cumulatifs `read` / `operator` / `admin` ; **toute route `/api` déclare son rôle**
@@ -263,8 +275,11 @@ src/h42pki/
   cli/               # Typer : authority, profile, certificate, crl, est, scep, acme, request, federation, config,
                      # token,
                      # healthcheck, serve
-deploy/              # compose.yaml (3 niveaux), bootstrap.sh, est-test.sh, scep-test.sh (sscep/ : image de
-                     # sscep), acme-test.sh, revocation-test.sh, smoke-test.sh, engine.sh
+deploy/              # compose.yaml (3 niveaux, lecture seule), bootstrap.sh, est-test.sh, scep-test.sh (sscep/ :
+                     # image de sscep), acme-test.sh, revocation-test.sh, smoke-test.sh, data-test.sh,
+                     # hierarchy-test.sh, all-tests.sh, engine.sh (ports libres, jetons)
+scripts/             # release_check.py, pip-audit.sh, trivy-scan.sh (ADR-0024)
+.github/workflows/   # ci.yml (check, audit, image + Trivy), release.yml (tag vX.Y.Z)
 tests/
   unit/  integration/  interop/  conftest.py
 docs/
@@ -311,9 +326,18 @@ deploy/scep-test.sh                      # puis : SCEP avec sscep (image constru
 deploy/acme-test.sh                      # puis : ACME avec lego et certbot (http-01, dns-01, joker, IP, révocation)
 deploy/revocation-test.sh                # puis : CRL et OCSP vérifiés par openssl, émettrice révoquée
 deploy/data-test.sh                      # autonome : sauvegarde, restauration, changement de passphrase (Podman)
+deploy/hierarchy-test.sh                 # autonome : trois niveaux de bout en bout (fédération, troncature, ACME, révocation)
+make scenarios                           # deploy/all-tests.sh : tous les scénarios, ports libres, lecture seule
+make audit && make image && make scan    # pip-audit des dépendances verrouillées, image, Trivy
 ```
 
 Avant de déclarer une tâche terminée : `ruff check`, `ruff format --check`, `mypy src` et `pytest` passent.
+
+**Release** : uniquement par le mainteneur, en suivant **`docs/release.md`** (make check, tous les scénarios,
+vérification des bogues externes, pip-audit et Trivy, `CHANGELOG.md`, version, tag). **Après toute mise à jour d'une
+dépendance** citée dans `docs/bugs/external/`, et avant chaque release, refaire la vérification décrite dans
+`docs/bugs/external/README.md` (reproductions relancées avec la version verrouillée, notes et tableau mis à jour ;
+les tests de garde restent même si l'amont corrige).
 
 ## 5. Conventions de code
 
@@ -405,6 +429,8 @@ Avant de déclarer une tâche terminée : `ruff check`, `ruff format --check`, `
 16. Toute donnée chiffrée ou scellée par la passphrase est listée dans `services/encrypted_fields.py` (sinon le
     changement de passphrase l'oublierait ; un test le vérifie). Une sauvegarde ne contient jamais la passphrase ;
     `restore` et `passphrase change` exigent le serveur arrêté (verrou, ADR-0023).
+17. L'image tourne en lecture seule : rien n'écrit hors de `/data` et de `/tmp` (tmpfs). Une émission ne dépasse
+    jamais la fin du certificat de l'AC (`validity_truncated`) et s'arrête sous `issuance.min_validity_hours`.
 
 ## 7. Tests
 
@@ -447,6 +473,8 @@ Stratégie complète : `docs/testing.md`. L'essentiel :
 - `docs/testing.md` — stratégie de test
 - `docs/runbook.md` — exploitation : installation, mise à jour, sauvegarde, restauration, passphrase, incidents
 - `docs/migrations.md` — écrire une migration (contributeurs)
+- `docs/release.md` — checklist de release ; `docs/api-stability.md` — ce que promet la 1.x ; `CHANGELOG.md`
+- `docs/bugs/external/` — bogues des dépendances (en anglais), vérification à refaire avant chaque release
 - `docs/protocols/` — `federation.md`, `crl.md`, `ocsp.md`, `est.md`, `scep.md`, `acme.md`
 - `docs/adr/` — décisions d'architecture
 - `docs/spikes/` — comptes rendus d'expériences (ex. lanceur HTTP/HTTPS et certificat client)
