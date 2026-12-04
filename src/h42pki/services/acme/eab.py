@@ -81,7 +81,8 @@ class EabService:
         )
         key = secrets.token_bytes(KEY_BYTES)
         sealed = await self._keystore.seal(key)
-        kid = secrets.token_urlsafe(KID_BYTES)
+        # Hex: a kid never starts with "-", which a command line takes for an option (B70).
+        kid = secrets.token_hex(KID_BYTES)
         async with in_transaction():
             credential = await EnrollmentCredential.create(
                 kind=self.KIND,

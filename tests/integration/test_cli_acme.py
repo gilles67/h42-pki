@@ -9,7 +9,7 @@ from tortoise import Tortoise
 from typer.testing import CliRunner
 
 from h42pki.cli import app
-from h42pki.config import ENV_PREFIX, get_settings
+from h42pki.config import ENV_PREFIX, Settings, get_settings
 from h42pki.db import ensure_sqlite_directory, tortoise_config
 from h42pki.models import AccountStatus, AcmeAccount
 from h42pki.services.schema import apply_migrations
@@ -83,3 +83,17 @@ def test_cli_eab_keys(account_id: str, monkeypatch: pytest.MonkeyPatch) -> None:
     assert "disabled" in plain(disabled)
     assert deleted.exit_code == 0
     assert invoke("acme", "eab", "show", kid).exit_code == 1
+
+
+async def test_regression_B70_kid_never_starts_with_a_dash(client: object) -> None:
+    """A base64url kid could start with "-": `acme eab show -Ab…` (or lego --eab.kid) took it
+    for an option. Kids are hexadecimal now."""
+    from h42pki.keystore import get_keystore
+    from h42pki.services.acme.eab import EabService
+    from tests.conftest import TEST_PASSPHRASE
+
+    keystore = get_keystore(Settings(ca_passphrase=TEST_PASSPHRASE))
+    kids = [(await EabService(keystore).create(actor="t")).kid for _ in range(64)]
+
+    assert all(kid[0] != "-" and set(kid) <= set("0123456789abcdef") for kid in kids)
+    assert len(set(kids)) == 64 and {len(kid) for kid in kids} == {32}
