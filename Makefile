@@ -1,13 +1,21 @@
 # Development and build tasks. Works from Git Bash on Windows (GNU make) and on Linux/macOS.
 
-IMAGE ?= gilles67/h42-pki
+# Published image (ADR-0024): ghcr.io, amd64 and arm64, tags X.Y.Z, X.Y, X and latest, set by the
+# release workflow. Locally, `make image` tags the version of pyproject.toml.
+IMAGE ?= ghcr.io/gilles67/h42-pki
 # Container engine (ADR-0016): make image ENGINE=docker
 ENGINE ?= podman
 # The OCI format, default of Podman, drops HEALTHCHECK.
 BUILD_OPTIONS := $(if $(filter podman,$(notdir $(ENGINE))),--format docker)
-GIT_REV := $(shell git rev-parse --short HEAD)
+GIT_REV := $(shell git rev-parse HEAD 2>/dev/null)
+VERSION ?= $(shell sed -n 's/^version = "\(.*\)"/\1/p' pyproject.toml)
+CREATED := $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
+# OCI labels (org.opencontainers.image.version, revision, created).
+LABEL_ARGS := --build-arg VERSION=$(VERSION) --build-arg REVISION=$(GIT_REV) \
+	--build-arg CREATED=$(CREATED)
+PLATFORMS ?= linux/amd64,linux/arm64
 
-.PHONY: install fmt lint typecheck test check run image image-push docker-build docker-push
+.PHONY: install fmt lint typecheck test check run image image-multiarch scenarios
 
 install:
 	uv sync --all-groups
@@ -32,12 +40,15 @@ run:
 	uv run h42pki serve --reload
 
 image:
-	$(ENGINE) build $(BUILD_OPTIONS) -t $(IMAGE):latest -t $(IMAGE):$(GIT_REV) .
+	$(ENGINE) build $(BUILD_OPTIONS) $(LABEL_ARGS) -t $(IMAGE):$(VERSION) .
 
-image-push: image
-	$(ENGINE) push $(IMAGE):latest
-	$(ENGINE) push $(IMAGE):$(GIT_REV)
+# Both architectures in one manifest (podman, with QEMU registered for the other one). Nothing is
+# pushed: publication is the job of the release workflow (docs/release.md).
+image-multiarch:
+	podman manifest rm $(IMAGE):$(VERSION) 2>/dev/null || true
+	podman build $(BUILD_OPTIONS) $(LABEL_ARGS) --platform $(PLATFORMS) \
+		--manifest $(IMAGE):$(VERSION) .
 
-# Former names, kept for the transition.
-docker-build: image
-docker-push: image-push
+# Every scenario of deploy/, read-only containers, one after the other (docs/release.md).
+scenarios:
+	CONTAINER_ENGINE=$(ENGINE) deploy/all-tests.sh
