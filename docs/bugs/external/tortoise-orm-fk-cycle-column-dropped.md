@@ -43,7 +43,11 @@ class Certificate(models.Model):
 TORTOISE_ORM = {
     "connections": {"default": "sqlite://db.sqlite3"},
     "apps": {
-        "models": {"models": ["models"], "default_connection": "default", "migrations": "migrations"}
+        "models": {
+            "models": ["models"],
+            "default_connection": "default",
+            "migrations": "migrations",
+        }
     },
 }
 ```
@@ -67,11 +71,34 @@ CREATE TABLE "certificate" (
 The generated migration file does contain both fields:
 
 ```python
-('certificate', fields.ForeignKeyField('models.Certificate', source_field='certificate_id', null=True,
-    db_constraint=False, to_field='id', related_name='+', on_delete=OnDelete.CASCADE)),
+(
+    (
+        "certificate",
+        fields.ForeignKeyField(
+            "models.Certificate",
+            source_field="certificate_id",
+            null=True,
+            db_constraint=False,
+            to_field="id",
+            related_name="+",
+            on_delete=OnDelete.CASCADE,
+        ),
+    ),
+)
 ...
-('issuer', fields.ForeignKeyField('models.Authority', source_field='issuer_id', db_constraint=True,
-    to_field='id', related_name='issued', on_delete=OnDelete.CASCADE)),
+(
+    (
+        "issuer",
+        fields.ForeignKeyField(
+            "models.Authority",
+            source_field="issuer_id",
+            db_constraint=True,
+            to_field="id",
+            related_name="issued",
+            on_delete=OnDelete.CASCADE,
+        ),
+    ),
+)
 ```
 
 ## Expected behaviour
